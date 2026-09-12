@@ -11,7 +11,6 @@ void image_init(struct image* image) {
   image->bounds = CGRectNull;
   image->size = CGSizeZero;
   image->scale = 1.0;
-  image->rotation = 0.0;
   image->path = NULL;
   image->corner_radius = 0;
   image->border_width = 0;
@@ -96,15 +95,10 @@ bool image_load(struct image* image, char* path, FILE* rsp) {
     }
   }
   else if (strlen(res_path) == 0) {
-    bool changed = image->enabled
-                   || image->image_ref
-                   || image->data_ref
-                   || image->link
-                   || !CGRectIsNull(image->bounds);
     image_destroy(image);
     free(res_path);
     free(app);
-    return changed;
+    return false;
   } else {
     respond(rsp, "[!] Image: File '%s' not found\n", res_path);
     free(res_path);
@@ -152,20 +146,11 @@ void image_copy(struct image* image, CGImageRef source) {
 
 bool image_set_image(struct image* image, CGImageRef new_image_ref, CGRect bounds, bool forced) {
   if (!new_image_ref) {
-    bool changed = image->enabled
-                   || image->image_ref
-                   || image->data_ref
-                   || image->link
-                   || !CGRectIsNull(image->bounds);
     if (image->image_ref) CGImageRelease(image->image_ref);
     if (image->data_ref) CFRelease(image->data_ref);
     image->image_ref = NULL;
     image->data_ref = NULL;
-    image->link = NULL;
-    image->enabled = false;
-    image->size = CGSizeZero;
-    image->bounds = CGRectNull;
-    return changed;
+    return false;
   }
   if (image->link) image_set_link(image, NULL);
   CFDataRef new_data_ref = CGDataProviderCopyData(CGImageGetDataProvider(new_image_ref));
@@ -197,13 +182,6 @@ bool image_set_scale(struct image* image, float scale) {
   image->bounds = (CGRect){{image->bounds.origin.x, image->bounds.origin.y},
                            {image->size.width * image->scale,
                             image->size.height * image->scale}};
-  return true;
-}
-
-bool image_set_rotation(struct image* image, float rotation) {
-  if (image->rotation == rotation) return false;
-
-  image->rotation = rotation;
   return true;
 }
 
@@ -256,7 +234,7 @@ CGSize image_get_size(struct image* image) {
                              + 2*abs(image->y_offset) };
 }
 
-void image_calculate_bounds(struct image* image, CGFloat x, CGFloat y) {
+void image_calculate_bounds(struct image* image, uint32_t x, uint32_t y) {
   if (image->link && image->link->image_ref) {
     float internal_scale = 32.f / CGImageGetHeight(image->link->image_ref);
     CGRect bounds = (CGRect){{0,0},
@@ -277,15 +255,6 @@ void image_draw(struct image* image, CGContextRef context) {
   if ((!image->link && !image->image_ref)
       || (image->link && !image->link->image_ref)) return;
 
-  CGContextSaveGState(context);
-  if (image->rotation != 0.0) {
-    CGPoint center = (CGPoint){ image->bounds.origin.x + image->bounds.size.width / 2,
-                                image->bounds.origin.y + image->bounds.size.height / 2 };
-    CGContextTranslateCTM(context, center.x, center.y);
-    CGContextRotateCTM(context, image->rotation * deg_to_rad);
-    CGContextTranslateCTM(context, -center.x, -center.y);
-  }
-
   if (image->shadow.enabled) {
     CGContextSaveGState(context);
     CGRect sbounds = shadow_get_bounds(&image->shadow, image->bounds);
@@ -298,36 +267,45 @@ void image_draw(struct image* image, CGContextRef context) {
                          image->corner_radius);
 
     CGContextAddPath(context, path);
-    CGContextDrawPath(context, kCGPathFill);
+    CGContextDrawPath(context, kCGPathFillStroke);
     CFRelease(path);
     CGContextRestoreGState(context);
-  }
+  } 
 
   CGContextSaveGState(context);
-  float corner_radius = image->corner_radius;
-  if (corner_radius > image->bounds.size.height / 2.f || corner_radius > image->bounds.size.width / 2.f)
-    corner_radius = image->bounds.size.height > image->bounds.size.width ? image->bounds.size.width / 2.f : image->bounds.size.height / 2.f;
-
-  if (image->bounds.size.height >= 2*corner_radius
-      && image->bounds.size.width >= 2*corner_radius) {
+  if (image->bounds.size.height > 2*image->corner_radius
+      && image->bounds.size.width > 2*image->corner_radius) {
     CGMutablePathRef path = CGPathCreateMutable();
     CGPathAddRoundedRect(path,
                          NULL,
                          image->bounds,
-                         corner_radius,
-                         corner_radius);
+                         image->corner_radius,
+                         image->corner_radius);
 
     CGContextAddPath(context, path);
     CGContextClip(context);
     CFRelease(path);
   }
 
+  // App icons, space previews and media artwork arrive at native size and get
+  // scaled down, so they need smoothing; the context default is
+  // kCGInterpolationNone to keep pixel-exact icons crisp (window.c).
+  bool rescaled_source = (image->link != NULL)
+                         || (image->path
+                             && (strncmp(image->path, "app.", 4) == 0
+                                 || strncmp(image->path, "space.", 6) == 0));
+  if (rescaled_source)
+    CGContextSetInterpolationQuality(context, kCGInterpolationHigh);
+
   CGContextDrawImage(context,
                      image->bounds,
                      image->link ? image->link->image_ref : image->image_ref);
 
-  if (image->bounds.size.height >= 2*corner_radius
-      && image->bounds.size.width >= 2*corner_radius) {
+  if (rescaled_source)
+    CGContextSetInterpolationQuality(context, kCGInterpolationNone);
+
+  if (image->bounds.size.height > 2*image->corner_radius
+      && image->bounds.size.width > 2*image->corner_radius) {
     CGContextSetLineWidth(context, 2*image->border_width);
     CGContextSetRGBStrokeColor(context,
                                image->border_color.r,
@@ -340,14 +318,13 @@ void image_draw(struct image* image, CGContextRef context) {
     CGPathAddRoundedRect(path,
                          NULL,
                          image->bounds,
-                         corner_radius,
-                         corner_radius);
+                         image->corner_radius,
+                         image->corner_radius);
 
     CGContextAddPath(context, path);
     CGContextDrawPath(context, kCGPathFillStroke);
     CFRelease(path);
   }
-  CGContextRestoreGState(context);
   CGContextRestoreGState(context);
 }
 
@@ -358,25 +335,19 @@ void image_clear_pointers(struct image* image) {
 }
 
 void image_destroy(struct image* image) {
-  if (image->image_ref) CGImageRelease(image->image_ref);
+  CGImageRelease(image->image_ref);
   if (image->data_ref) CFRelease(image->data_ref);
   if (image->path) free(image->path);
   image_clear_pointers(image);
-  image->link = NULL;
-  image->enabled = false;
-  image->size = CGSizeZero;
-  image->bounds = CGRectNull;
 }
 
 void image_serialize(struct image* image, char* indent, FILE* rsp) {
   fprintf(rsp, "%s\"value\": \"%s\",\n"
                "%s\"drawing\": \"%s\",\n"
-               "%s\"scale\": %f,\n"
-               "%s\"rotation\": %f",
+               "%s\"scale\": %f",
                indent, image->path,
                indent, format_bool(image->enabled),
-               indent, image->scale,
-               indent, image->rotation             );
+               indent, image->scale                );
 }
 
 bool image_parse_sub_domain(struct image* image, FILE* rsp, struct token property, char* message) {
@@ -393,12 +364,6 @@ bool image_parse_sub_domain(struct image* image, FILE* rsp, struct token propert
     ANIMATE_FLOAT(image_set_scale,
                   image,
                   image->scale,
-                  token_to_float(get_token(&message)));
-  }
-  else if (token_equals(property, PROPERTY_ROTATION)) {
-    ANIMATE_FLOAT(image_set_rotation,
-                  image,
-                  image->rotation,
                   token_to_float(get_token(&message)));
   }
   else if (token_equals(property, PROPERTY_CORNER_RADIUS)) {
