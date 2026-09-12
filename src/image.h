@@ -1,6 +1,7 @@
 #pragma once
 #include "shadow.h"
 #include "misc/defines.h"
+#include "symbol.h"
 
 extern CGImageRef workspace_icon_for_app(char* app);
 
@@ -11,8 +12,15 @@ struct image {
   float rotation;
   CGSize size;
   CGRect bounds;
-  
+
   char* path;
+
+  // SF Symbols variable rendering
+  char* symbol_name;
+  double symbol_percentage;
+  int symbol_mode;
+  uint32_t symbol_color;
+  bool has_symbol_color;
 
   CGImageRef image_ref;
   CFDataRef data_ref;

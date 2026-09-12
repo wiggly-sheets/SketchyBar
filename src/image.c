@@ -3,6 +3,7 @@
 #include "shadow.h"
 #include "workspace.h"
 #include "media.h"
+#include "animation.h"
 
 void image_init(struct image* image) {
   image->enabled = false;
@@ -18,6 +19,12 @@ void image_init(struct image* image) {
   image->padding_left = 0;
   image->padding_right = 0;
   image->link = NULL;
+
+  image->symbol_name = NULL;
+  image->symbol_percentage = 1.0;
+  image->symbol_mode = IMAGE_SYMBOL_MODE_AUTOMATIC;
+  image->symbol_color = 0;
+  image->has_symbol_color = false;
 
   shadow_init(&image->shadow);
   color_init(&image->border_color, 0xcccccccc);
@@ -72,6 +79,20 @@ bool image_load(struct image* image, char* path, FILE* rsp) {
     free(app);
     begin_receiving_media_events();
     return image_set_link(image, &g_bar_manager.current_artwork);
+  } else if (strncmp(path, "sf.", 3) == 0) {
+    char* sym_name = path + 3;
+    image->symbol_name = string_copy(sym_name);
+    image->symbol_percentage = 1.0;
+    CGImageRef sym_img = symbol_create_image(sym_name, 1.0, IMAGE_SYMBOL_MODE_AUTOMATIC, 32.0, 0, false);
+    if (sym_img) {
+      new_image_ref = sym_img;
+      scale = 1.f;
+    } else {
+      respond(rsp, "[!] Image: Invalid SF Symbol name: '%s'\n", sym_name);
+      free(res_path);
+      free(app);
+      return false;
+    }
   } else if (file_exists(res_path)) {
     CGDataProviderRef data_provider = CGDataProviderCreateWithFilename(res_path);
     if (data_provider) {
@@ -224,6 +245,38 @@ bool image_set_yoffset(struct image* image, int yoffset) {
   return true;
 }
 
+bool image_set_rotation(struct image* image, float rotation) {
+  if (rotation == image->rotation) return false;
+  image->rotation = rotation;
+  return true;
+}
+
+static bool image_reload_symbol(struct image* image) {
+  if (!image->symbol_name) return false;
+  if (image->image_ref) CGImageRelease(image->image_ref);
+  if (image->data_ref) CFRelease(image->data_ref);
+  image->image_ref = NULL;
+  image->data_ref = NULL;
+
+  CGImageRef sym_img = symbol_create_image(image->symbol_name,
+                                          image->symbol_percentage,
+                                          image->symbol_mode,
+                                          32.0,
+                                          image->symbol_color,
+                                          image->has_symbol_color);
+  if (!sym_img) return false;
+
+  image->image_ref = sym_img;
+  image->data_ref = CGDataProviderCopyData(CGImageGetDataProvider(sym_img));
+  image->enabled = true;
+  image->size.width = (float)CGImageGetHeight(sym_img) / 32.0f;
+  image->size.height = (float)CGImageGetHeight(sym_img) / 32.0f;
+  image->bounds = ( CGRect){{0, 0},
+                              {image->size.width * image->scale,
+                               image->size.height * image->scale}};
+  return true;
+}
+
 CGSize image_get_size(struct image* image) {
   return (CGSize){ .width = image->bounds.size.width
                             + image->padding_left
@@ -269,10 +322,17 @@ void image_draw(struct image* image, CGContextRef context) {
     CGContextAddPath(context, path);
     CGContextDrawPath(context, kCGPathFillStroke);
     CFRelease(path);
-    CGContextRestoreGState(context);
-  } 
+CGContextRestoreGState(context);
+  }
 
   CGContextSaveGState(context);
+  if (image->rotation != 0.0f) {
+    CGFloat cx = image->bounds.origin.x + image->bounds.size.width / 2.0;
+    CGFloat cy = image->bounds.origin.y + image->bounds.size.height / 2.0;
+    CGContextTranslateCTM(context, cx, cy);
+    CGContextRotateCTM(context, image->rotation);
+    CGContextTranslateCTM(context, -cx, -cy);
+  }
   if (image->bounds.size.height > 2*image->corner_radius
       && image->bounds.size.width > 2*image->corner_radius) {
     CGMutablePathRef path = CGPathCreateMutable();
@@ -332,12 +392,14 @@ void image_clear_pointers(struct image* image) {
   image->image_ref = NULL;
   image->data_ref = NULL;
   image->path = NULL;
+  image->symbol_name = NULL;
 }
 
 void image_destroy(struct image* image) {
   CGImageRelease(image->image_ref);
   if (image->data_ref) CFRelease(image->data_ref);
   if (image->path) free(image->path);
+  if (image->symbol_name) free(image->symbol_name);
   image_clear_pointers(image);
 }
 
@@ -348,6 +410,15 @@ void image_serialize(struct image* image, char* indent, FILE* rsp) {
                indent, image->path,
                indent, format_bool(image->enabled),
                indent, image->scale                );
+  if (image->symbol_name) {
+    fprintf(rsp, ",\n"
+                 "%s\"symbol_name\": \"%s\",\n"
+                 "%s\"symbol_percentage\": %f,\n"
+                 "%s\"symbol_mode\": %d",
+                 indent, image->symbol_name,
+                 indent, image->symbol_percentage,
+                 indent, image->symbol_mode);
+  }
 }
 
 bool image_parse_sub_domain(struct image* image, FILE* rsp, struct token property, char* message) {
@@ -402,6 +473,35 @@ bool image_parse_sub_domain(struct image* image, FILE* rsp, struct token propert
                   image,
                   image->border_color.hex,
                   token_to_int(token));
+  }
+  else if (token_equals(property, PROPERTY_PERCENTAGE)) {
+    float val = token_to_float(get_token(&message));
+    if (val > 1.0f) val = val / 100.0f;
+    if (val < 0.0f) val = 0.0f;
+    if (val > 1.0f) val = 1.0f;
+    image->symbol_percentage = val;
+    if (image->symbol_name) image_reload_symbol(image);
+  }
+  else if (token_equals(property, PROPERTY_SYMBOL_COLOR)) {
+    image->symbol_color = token_to_uint32t(get_token(&message));
+    image->has_symbol_color = true;
+    if (image->symbol_name) image_reload_symbol(image);
+  }
+  else if (token_equals(property, PROPERTY_SYMBOL_MODE)) {
+    struct token mode_token = get_token(&message);
+    if (token_equals(mode_token, "automatic"))
+      image->symbol_mode = IMAGE_SYMBOL_MODE_AUTOMATIC;
+    else if (token_equals(mode_token, "color"))
+      image->symbol_mode = IMAGE_SYMBOL_MODE_COLOR;
+    else if (token_equals(mode_token, "draw"))
+      image->symbol_mode = IMAGE_SYMBOL_MODE_DRAW;
+    if (image->symbol_name) image_reload_symbol(image);
+  }
+  else if (token_equals(property, PROPERTY_ROTATION)) {
+    ANIMATE_FLOAT(image_set_rotation,
+                  image,
+                  image->rotation,
+                  token_to_float(get_token(&message)));
   }
   else {
     struct key_value_pair key_value_pair = get_key_value_pair(property.text,

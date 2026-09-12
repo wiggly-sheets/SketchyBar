@@ -114,6 +114,8 @@
 #define PROPERTY_IGNORE_ASSOCIATION            "ignore_association"
 #define PROPERTY_EVENT_PORT                    "mach_helper"
 #define PROPERTY_PERCENTAGE                    "percentage"
+#define PROPERTY_SYMBOL_COLOR                   "symbol_color"
+#define PROPERTY_SYMBOL_MODE                    "symbol_mode"
 #define PROPERTY_VALUE                         "value"
 #define PROPERTY_MAX_CHARS                     "max_chars"
 
