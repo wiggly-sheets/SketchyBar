@@ -12,6 +12,9 @@ LIBS     = -framework Carbon \
 					 -framework DisplayServices \
 					 -framework MediaRemote
 
+CODESIGN_IDENTITY = -
+CODESIGN_ENTITLEMENTS = sketchybar.entitlements
+
 ODIR     = bin
 SRC      = src
 
@@ -58,6 +61,7 @@ asan: clean arm64
 
 $(ODIR)/sketchybar: $(SRC)/sketchybar.c $(OBJ) | $(ODIR)
 	$(CC) $(CFLAGS) $^ -o $@ $(LIBS)
+	codesign -s "$(CODESIGN_IDENTITY)" --entitlements $(CODESIGN_ENTITLEMENTS) -f $@
 
 $(ODIR)/%.o: $(SRC)/%.c $(SRC)/%.h | $(ODIR)
 	$(CC) -c -o $@ $< $(CFLAGS)
