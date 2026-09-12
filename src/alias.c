@@ -1,5 +1,6 @@
 #include "alias.h"
 #include "misc/helpers.h"
+#include "source_pid.h"
 #include <CoreFoundation/CFBase.h>
 #include <CoreFoundation/CoreFoundation.h>
 
@@ -189,6 +190,7 @@ void alias_init(struct alias* alias) {
   color_init(&alias->color, 0xffff0000);
   alias->update_frequency = 1;
   alias->counter = 0;
+  alias->pid = 0;
 
   window_init(&alias->window);
   image_init(&alias->image);
@@ -214,6 +216,11 @@ static void alias_find_window(struct alias* alias) {
     alias->window.id = item->wid;
     alias->window.frame.size = item->bounds.size;
     alias->window.origin = item->bounds.origin;
+
+    pid_t source_pid = source_pid_for_window(item->bounds);
+    if (source_pid > 0) {
+      alias->pid = source_pid;
+    }
 
     menu_item_list_clear(&menu_item_list);
     return;
