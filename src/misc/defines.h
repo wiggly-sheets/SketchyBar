@@ -38,10 +38,15 @@
 #define SUB_DOMAIN_LABEL                       "label"
 #define SUB_DOMAIN_BACKGROUND                  "background"
 #define SUB_DOMAIN_GRAPH                       "graph"
+#define SUB_DOMAIN_RING                        "ring"
 #define SUB_DOMAIN_ALIAS                       "alias"
 #define SUB_DOMAIN_POPUP                       "popup"
 #define SUB_DOMAIN_SHADOW                      "shadow"
 #define SUB_DOMAIN_IMAGE                       "image"
+#define SUB_DOMAIN_BADGE                       "badge"
+#define SUB_DOMAIN_TEXT                        "text"
+#define SUB_DOMAIN_GLYPH                       "glyph"
+#define SUB_DOMAIN_MARKER                      "marker"
 #define SUB_DOMAIN_KNOB                        "knob"
 #define SUB_DOMAIN_SLIDER                      "slider"
 #define SUB_DOMAIN_FONT                        "font"
@@ -52,6 +57,7 @@
 
 #define PROPERTY_FONT                          "font"
 #define PROPERTY_COLOR                         "color"
+#define PROPERTY_TRACK_COLOR                   "track_color"
 #define PROPERTY_HIGHLIGHT                     "highlight"
 #define PROPERTY_HIGHLIGHT_COLOR               "highlight_color"
 #define PROPERTY_PADDING_LEFT                  "padding_left"
@@ -62,13 +68,19 @@
 #define PROPERTY_CORNER_RADIUS                 "corner_radius"
 #define PROPERTY_FILL_COLOR                    "fill_color"
 #define PROPERTY_LINE_WIDTH                    "line_width"
+#define PROPERTY_LINE_BREAK                    "line_break"
+#define PROPERTY_START_ANGLE                   "start_angle"
+#define PROPERTY_CLOCKWISE                     "clockwise"
+#define PROPERTY_CAP                           "cap"
 #define PROPERTY_BLUR_RADIUS                   "blur_radius"
 #define PROPERTY_DRAWING                       "drawing"
 #define PROPERTY_CLIP                          "clip"
 #define PROPERTY_DISTANCE                      "distance"
 #define PROPERTY_ANGLE                         "angle"
 #define PROPERTY_SCALE                         "scale"
+#define PROPERTY_ROTATION                      "rotation"
 #define PROPERTY_STRING                        "string"
+#define PROPERTY_VALUE                         "value"
 #define PROPERTY_SCROLL_TEXTS                  "scroll_texts"
 #define PROPERTY_SCROLL_DURATION               "scroll_duration"
 
@@ -79,10 +91,10 @@
 #define PROPERTY_COLOR_BLUE                    "blue"
 
 #define PROPERTY_FONT_FAMILY                   "family"
+#define PROPERTY_FONT_TYPOGRAPHICAL_WIDTH "font_typographical_width"
 #define PROPERTY_FONT_STYLE                    "style"
 #define PROPERTY_FONT_SIZE                     "size"
 #define PROPERTY_FONT_FEATURES                 "features"
-#define PROPERTY_FONT_TYPOGRAPHICAL_WIDTH      "typographical_width"
 
 #define PROPERTY_UPDATES                       "updates"
 #define PROPERTY_POSITION                      "position"
@@ -94,6 +106,7 @@
 #define PROPERTY_ICON                          "icon"
 #define PROPERTY_XOFFSET                       "x_offset"
 #define PROPERTY_YOFFSET                       "y_offset"
+#define PROPERTY_ANCHOR                        "anchor"
 #define PROPERTY_WIDTH                         "width"
 #define PROPERTY_LABEL                         "label"
 #define PROPERTY_CACHE_SCRIPTS                 "cache_scripts"
@@ -101,6 +114,7 @@
 #define PROPERTY_IGNORE_ASSOCIATION            "ignore_association"
 #define PROPERTY_EVENT_PORT                    "mach_helper"
 #define PROPERTY_PERCENTAGE                    "percentage"
+#define PROPERTY_VALUE                         "value"
 #define PROPERTY_MAX_CHARS                     "max_chars"
 
 #define DOMAIN_BAR                             "--bar"
@@ -173,6 +187,7 @@
 
 #define ARGUMENT_UPDATES_WHEN_SHOWN            "when_shown"
 #define ARGUMENT_DYNAMIC                       "dynamic"
+#define ARGUMENT_TYPOGRAPHICAL_WIDTH           "typographical_width"
 
 #define ARGUMENT_WINDOW                        "window"
 
@@ -186,6 +201,7 @@
 #define POSITION_CENTER_RIGHT 'e'
 
 #define TYPE_GRAPH  "graph"
+#define TYPE_RING  "ring"
 #define TYPE_SPACE  "space"
 #define TYPE_ALIAS  "alias"
 #define TYPE_GROUP  "bracket"
@@ -193,3 +209,7 @@
 #define TYPE_ITEM   "item"
 
 #define REGEX_DELIMITER '/'
+#define PROPERTY_CELL_WIDTH                    "cell_width"
+#define PROPERTY_CELL_PADDING                  "cell_padding"
+#define PROPERTY_FILL_ROW                       "fill_row"
+#define PROPERTY_COLUMNS                        "columns"
