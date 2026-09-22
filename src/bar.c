@@ -591,7 +591,7 @@ struct bar *bar_create(uint32_t did) {
   bar->did = did;
   bar->dsid = display_space_id(did);
   bar->sid = mission_control_index(bar->dsid);
-  bar->shown = SLSSpaceGetType(g_connection, bar->dsid) != 4;
+  bar->shown = bar_manager_bar_belongs_on_space(&g_bar_manager, bar->dsid);
   g_bar_manager.bar_needs_update = true;
   bar_create_window(bar);
   return bar;
