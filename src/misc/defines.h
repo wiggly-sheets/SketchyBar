@@ -120,6 +120,7 @@
 #define PROPERTY_VALUE                         "value"
 #define PROPERTY_MAX_CHARS                     "max_chars"
 #define PROPERTY_MARKUP                        "markup"
+#define PROPERTY_CHIN                          "chin"
 
 #define DOMAIN_BAR                             "--bar"
 #define PROPERTY_POSITION                      "position"

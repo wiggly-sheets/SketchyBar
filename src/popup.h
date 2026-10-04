@@ -26,6 +26,7 @@ struct popup {
   uint32_t columns;
   uint32_t blur_radius;
   int y_offset;
+  int chin;
 
   CGPoint anchor;
   struct window window;
