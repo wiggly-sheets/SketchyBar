@@ -119,6 +119,7 @@
 #define PROPERTY_SYMBOL_MODE                    "symbol_mode"
 #define PROPERTY_VALUE                         "value"
 #define PROPERTY_MAX_CHARS                     "max_chars"
+#define PROPERTY_MARKUP                        "markup"
 
 #define DOMAIN_BAR                             "--bar"
 #define PROPERTY_POSITION                      "position"

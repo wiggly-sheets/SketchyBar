@@ -50,6 +50,7 @@ struct text {
   bool highlight;
   bool drawing;
   bool has_const_width;
+  bool markup;
   bool advance_centering;
 
   char align;

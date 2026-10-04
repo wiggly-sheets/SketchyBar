@@ -37,8 +37,9 @@ _OBJ = alias.o background.o bar_item.o custom_events.o event.o graph.o \
 OBJ = $(patsubst %, $(ODIR)/%, $(_OBJ))
 
 .PHONY: test test-asan clean
-test: $(BIN)/lazy-item-windows-test
+test: $(BIN)/lazy-item-windows-test $(BIN)/markup-test
 	$(BIN)/lazy-item-windows-test
+	$(BIN)/markup-test
 
 # Separate directories, so this never links objects built without the sanitizers.
 test-asan:
@@ -48,7 +49,13 @@ test-asan:
 $(BIN)/lazy-item-windows-test: $(ODIR)/lazy_item_windows_test.o $(OBJ) | $(BIN)
 	$(CC) $(CFLAGS) -o $@ $^ $(LIBS)
 
+$(BIN)/markup-test: $(ODIR)/markup_test.o $(OBJ) | $(BIN)
+	$(CC) $(CFLAGS) -o $@ $^ $(LIBS)
+
 $(ODIR)/lazy_item_windows_test.o: lazy_item_windows_test.c | $(ODIR)
+	$(CC) -c -o $@ $< $(CFLAGS)
+
+$(ODIR)/markup_test.o: markup_test.c | $(ODIR)
 	$(CC) -c -o $@ $< $(CFLAGS)
 
 $(ODIR)/%.o: $(SRC)/%.c | $(ODIR)
