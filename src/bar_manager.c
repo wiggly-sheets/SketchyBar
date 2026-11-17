@@ -609,7 +609,10 @@ struct display_target {
 static uint32_t bar_manager_target_displays(struct bar_manager* bar_manager, struct display_target targets[32]) {
   if (bar_manager->displays == DISPLAY_MAIN_PATTERN) {
     uint32_t did = display_main_display_id();
-    targets[0] = (struct display_target){ did, display_arrangement(did) };
+    // display_arrangement returns 0 while the main display is missing from the
+    // managed list mid-reconfiguration; adid 0 indexes windows[-1].
+    uint32_t adid = display_arrangement(did);
+    targets[0] = (struct display_target){ did, adid > 0 ? adid : 1 };
     return 1;
   }
 
