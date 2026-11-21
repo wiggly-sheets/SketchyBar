@@ -404,20 +404,25 @@ void image_destroy(struct image* image) {
 }
 
 void image_serialize(struct image* image, char* indent, FILE* rsp) {
+  char* escaped_path = escape_string(image->path);
   fprintf(rsp, "%s\"value\": \"%s\",\n"
                "%s\"drawing\": \"%s\",\n"
                "%s\"scale\": %f",
-               indent, image->path,
+               indent, escaped_path ? escaped_path : "(null)",
                indent, format_bool(image->enabled),
                indent, image->scale                );
+  free(escaped_path);
+
   if (image->symbol_name) {
+    char* escaped_symbol_name = escape_string(image->symbol_name);
     fprintf(rsp, ",\n"
                  "%s\"symbol_name\": \"%s\",\n"
                  "%s\"symbol_percentage\": %f,\n"
                  "%s\"symbol_mode\": %d",
-                 indent, image->symbol_name,
+                 indent, escaped_symbol_name ? escaped_symbol_name : "",
                  indent, image->symbol_percentage,
                  indent, image->symbol_mode);
+    free(escaped_symbol_name);
   }
 }
 
