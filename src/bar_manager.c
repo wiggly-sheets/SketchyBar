@@ -672,18 +672,21 @@ static void bar_manager_reconcile_bars(struct bar_manager* bar_manager) {
   uint32_t target_count = bar_manager_target_displays(bar_manager, targets);
   struct bar* kept[32] = { NULL };
 
+  bool main_pattern = bar_manager->displays == DISPLAY_MAIN_PATTERN;
   bar_manager_reset_bar_association(bar_manager);
   for (int i = 0; i < bar_manager->bar_count; i++) {
     struct bar* bar = bar_manager->bars[i];
     bool matched = false;
     for (uint32_t j = 0; j < target_count; j++) {
-      if (!kept[j]
-          && targets[j].did == bar->did
-          && targets[j].adid == bar->adid) {
-        kept[j] = bar;
-        matched = true;
-        break;
-      }
+      if (kept[j] || targets[j].adid != bar->adid) continue;
+      // With display=main the single bar keeps its arrangement slot across
+      // display changes, so its windows can stay. Rebuilding them blocks the
+      // main thread on WindowServer while the bar draws nothing.
+      if (targets[j].did != bar->did && !main_pattern) continue;
+      bar->did = targets[j].did;
+      kept[j] = bar;
+      matched = true;
+      break;
     }
     if (matched) continue;
 
