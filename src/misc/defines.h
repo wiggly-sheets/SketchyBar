@@ -147,6 +147,7 @@
 #define COMMAND_SUBSCRIBE_WIFI_CHANGE          "wifi_change"
 #define COMMAND_SUBSCRIBE_BRIGHTNESS_CHANGE    "brightness_change"
 #define COMMAND_SUBSCRIBE_POWER_SOURCE_CHANGE  "power_source_change"
+#define COMMAND_SUBSCRIBE_BATTERY_CHANGE       "battery_change"
 #define COMMAND_SUBSCRIBE_MEDIA_CHANGE         "media_change"
 #define COMMAND_SUBSCRIBE_MOUSE_ENTERED        "mouse.entered"
 #define COMMAND_SUBSCRIBE_MOUSE_EXITED         "mouse.exited"
@@ -193,6 +194,7 @@
 #define ARGUMENT_TYPOGRAPHICAL_WIDTH           "typographical_width"
 
 #define ARGUMENT_WINDOW                        "window"
+#define ARGUMENT_MENU                          "menu"
 
 #define POSITION_TOP          't'
 #define POSITION_BOTTOM       'b'

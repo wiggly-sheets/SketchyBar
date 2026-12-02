@@ -13,6 +13,7 @@ typedef CLOCK_CALLBACK(clock_callback);
 #define DISPLAY_ALL_PATTERN  UINT32_MAX
 
 #define TOPMOST_LEVEL_WINDOW 'w'
+#define TOPMOST_LEVEL_MENU   'm'
 #define TOPMOST_LEVEL_ALL    'a'
 
 struct bar_manager {
@@ -129,6 +130,7 @@ void bar_manager_handle_volume_change(struct bar_manager* bar_manager, struct vo
 void bar_manager_handle_wifi_change(struct bar_manager* bar_manager, char* ssid);
 void bar_manager_handle_brightness_change(struct bar_manager* bar_manager, float brightness);
 void bar_manager_handle_power_source_change(struct bar_manager* bar_manager, char* state);
+void bar_manager_handle_battery_change(struct bar_manager* bar_manager, char* state);
 void bar_manager_handle_media_change(struct bar_manager* bar_manager, char* info);
 void bar_manager_handle_media_cover_change(struct bar_manager* bar_manager, CGImageRef image);
 void bar_manager_handle_space_windows_change(struct bar_manager* bar_manager, char* info);
