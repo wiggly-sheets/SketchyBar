@@ -34,6 +34,7 @@ void bar_manager_init(struct bar_manager* bar_manager) {
   bar_manager->margin = 0;
   bar_manager->frozen = false;
   bar_manager->sleeps = false;
+  bar_manager->display_recovery_scheduled = false;
   bar_manager->window_level = kCGBackstopMenuLevel;
   bar_manager->topmost = false;
   bar_manager->notch_width = 200;
@@ -424,7 +425,9 @@ void bar_manager_reset_bar_association(struct bar_manager* bar_manager) {
 }
 
 void bar_manager_refresh(struct bar_manager* bar_manager, bool forced) {
-  if (bar_manager->frozen) return;
+  // Nothing can be drawn while asleep or while the display list is empty.
+  if (bar_manager->frozen || bar_manager->sleeps
+      || !display_active_display_count()) return;
   if (forced) {
     bar_manager_reset_bar_association(bar_manager);
     for (int j = 0; j < bar_manager->bar_item_count; j++) {
@@ -449,6 +452,7 @@ void bar_manager_refresh(struct bar_manager* bar_manager, bool forced) {
 }
 
 void bar_manager_resize(struct bar_manager* bar_manager) {
+  if (bar_manager->sleeps || !display_active_display_count()) return;
   for (int i = 0; i < bar_manager->bar_count; ++i)
     bar_resize(bar_manager->bars[i]);
 
@@ -846,7 +850,15 @@ static void bar_manager_apply_display_layout(struct bar_manager* bar_manager, bo
 }
 
 void bar_manager_display_changed(struct bar_manager* bar_manager) {
-  bar_manager_apply_display_layout(bar_manager, false);
+  // Display events arrive inside the CoreGraphics reconfiguration callback.
+  // Closing or ordering windows there can block in SkyLight, so reconcile on a
+  // later main-queue turn.
+  if (bar_manager->display_recovery_scheduled) return;
+  bar_manager->display_recovery_scheduled = true;
+  dispatch_async(dispatch_get_main_queue(), ^{
+    bar_manager->display_recovery_scheduled = false;
+    bar_manager_apply_display_layout(bar_manager, false);
+  });
 }
 
 void bar_manager_cancel_drag(struct bar_manager* bar_manager) {
@@ -1015,6 +1027,7 @@ void bar_manager_handle_space_windows_change(struct bar_manager* bar_manager, ch
 }
 
 void bar_manager_handle_space_change(struct bar_manager* bar_manager, bool forced) {
+  if (bar_manager->sleeps || !display_active_display_count()) return;
   struct env_vars env_vars;
   env_vars_init(&env_vars);
   char info[19 * bar_manager->bar_count + 4];

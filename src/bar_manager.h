@@ -28,6 +28,7 @@ struct bar_manager {
   bool might_need_clipping;
   bool bar_needs_update;
   bool bar_needs_resize;
+  bool display_recovery_scheduled;
   bool show_in_fullscreen;
 
   uint32_t displays;
