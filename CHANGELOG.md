@@ -6,6 +6,8 @@ All notable changes to this fork are recorded here. The format follows
 
 ## [Unreleased]
 
+## [2.29.0] - 2026-12-02
+
 ### Changed
 
 - On a side bar `padding_left` and `padding_right` inset the item across the strip as well as starting the stack.
