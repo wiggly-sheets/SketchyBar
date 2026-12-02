@@ -6,6 +6,8 @@ All notable changes to this fork are recorded here. The format follows
 
 ## [Unreleased]
 
+## [2.28.0] - 2026-12-02
+
 ### Added
 
 - Left and right bars: `position=left` and `position=right` stack items vertically inside the bar's thickness, and brackets group that stack.
