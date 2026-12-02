@@ -6,6 +6,8 @@ All notable changes to this fork are recorded here. The format follows
 
 ## [Unreleased]
 
+## [2.27.0] - 2026-12-02
+
 ### Added
 
 - ANSI SGR colour markup: with `markup=true`, icon and label strings can carry `ESC[38;2;r;g;bm` runs, and text metrics ignore the escape bytes.
