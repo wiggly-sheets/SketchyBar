@@ -6,6 +6,18 @@ All notable changes to this fork are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- On a side bar `padding_left` and `padding_right` inset the item across the strip as well as starting the stack.
+
+### Fixed
+
+- Item shadows are no longer cut off at the edge of a side bar.
+- `center`, `center_left` and `center_right` items are centred on a side bar instead of landing off-centre.
+- An item with a fixed `width` no longer skips a slot on a side bar.
+- `background.clip` fades along the stack on a side bar instead of across it.
+- A tooltip on a side bar sits beside the strip, and a popup or tooltip is clamped inside the display instead of running off screen.
+
 ## [2.28.0] - 2026-12-02
 
 ### Added

@@ -78,6 +78,20 @@ static void bar_calculate_popup_anchor_for_bar_item(struct bar* bar, struct bar_
                 ? (- bar_item->popup.background.bounds.size.height)
                 : window->frame.size.height);
   }
+  // A tall or wide popup would otherwise run past the display edge and be
+  // unreachable, so keep the whole popup inside the bar's display.
+  CGRect display = display_bounds(bar->did);
+  CGFloat popup_width = bar_item->popup.background.bounds.size.width;
+  CGFloat popup_height = bar_item->popup.background.bounds.size.height;
+
+  if (anchor.y + popup_height > CGRectGetMaxY(display))
+    anchor.y = CGRectGetMaxY(display) - popup_height;
+  if (anchor.y < display.origin.y) anchor.y = display.origin.y;
+
+  if (anchor.x + popup_width > CGRectGetMaxX(display))
+    anchor.x = CGRectGetMaxX(display) - popup_width;
+  if (anchor.x < display.origin.x) anchor.x = display.origin.x;
+
   popup_set_anchor(&bar_item->popup, anchor, bar->adid);
   popup_calculate_bounds(&bar_item->popup, bar);
 }
@@ -221,8 +235,13 @@ void bar_draw(struct bar* bar, bool forced) {
       popup_draw(&bar_item->popup);
 
     if (g_bar_manager.bar_needs_update) {
+      // background_clip_bar erases along the axis the bar runs on, so a side
+      // bar needs the vertical distance from the bar window instead.
+      bool vertical = g_bar_manager.position == POSITION_LEFT
+                      || g_bar_manager.position == POSITION_RIGHT;
       bar_item_clip_bar(bar_item,
-                        window->origin.x - bar->window.origin.x,
+                        vertical ? window->origin.y - bar->window.origin.y
+                                 : window->origin.x - bar->window.origin.x,
                         bar                                     );
     }
 
@@ -367,8 +386,6 @@ static void bar_calculate_bounds_top_bottom(struct bar* bar) {
 }
 
 static void bar_calculate_bounds_left_right(struct bar* bar) {
-  uint32_t notch_width = 0;
-
   uint32_t center_length = bar_manager_length_for_bar_side(&g_bar_manager,
                                                            bar,
                                                            POSITION_CENTER);
@@ -380,15 +397,15 @@ static void bar_calculate_bounds_left_right(struct bar* bar) {
                                    -max(g_bar_manager.background.padding_right,
                                           0                                  );
 
+  // The notch splits a horizontal bar. A vertical bar has no notch, so both
+  // centre anchors start from the same centred position and differ only in the
+  // direction they grow.
   int64_t bar_center_first_item_y = (bar->window.frame.size.height
-                                      - 2*g_bar_manager.margin
-                                      - center_length) / 2 - 1;
+                                     - center_length) / 2;
 
-  int64_t bar_center_right_first_item_y = (bar->window.frame.size.height
-                                            + notch_width) / 2;
+  int64_t bar_center_right_first_item_y = bar_center_first_item_y;
 
-  int64_t bar_center_left_first_item_y = (bar->window.frame.size.height
-                                           - notch_width) / 2 ;
+  int64_t bar_center_left_first_item_y = bar_center_first_item_y;
 
   int64_t* next_position = NULL;
 
@@ -434,20 +451,32 @@ static void bar_calculate_bounds_left_right(struct bar* bar) {
     bar_item->graph.rtl = rtl;
 
     CGPoint shadow_offsets = bar_item_calculate_shadow_offsets(bar_item);
+
+    // Across the strip the bar has no separate padding of its own, so left and
+    // right serve as the leading and trailing insets as well as the stack
+    // start, which is what a screen-edge padding means on a side bar.
+    int64_t thickness = g_bar_manager.background.bounds.size.height
+                        - g_bar_manager.background.padding_left
+                        - g_bar_manager.background.padding_right;
+    if (thickness < 0) thickness = 0;
+
     bar_item_calculate_bounds(bar_item,
                               bar_item_display_height,
-                              (g_bar_manager.background.bounds.size.height
-                               - bar_item_display_length) / 2.
+                              (thickness - bar_item_display_length) / 2
+                              + g_bar_manager.background.padding_left
                               + max(shadow_offsets.x, 0),
                               bar_item_display_height / 2.);
 
-
+    // The shadow is drawn outside the content, so the window has to be wide
+    // enough to hold it or the strip edge clips it.
     CGRect frame = {{bar->window.origin.x + x
                      - max(shadow_offsets.x, 0),
                      bar->window.origin.y
                      + *next_position
                      + -max(-bar_item->y_offset, 0)},
-                    {g_bar_manager.background.bounds.size.height,
+                    {thickness
+                     + shadow_offsets.x
+                     + shadow_offsets.y,
                      bar_item_display_height + abs(bar_item->y_offset)}};
 
     window_set_frame(bar_item_get_window(bar_item, bar->adid), frame);
@@ -455,19 +484,14 @@ static void bar_calculate_bounds_left_right(struct bar* bar) {
     if (bar_item->popup.drawing)
       bar_calculate_popup_anchor_for_bar_item(bar, bar_item);
 
+    // custom_width is the width across the strip on a vertical bar, so it can
+    // never stand in for how much stack the item takes.
     if (bar_item->position == POSITION_RIGHT
         || bar_item->position == POSITION_CENTER_LEFT) {
-      *next_position += bar_item->has_const_width
-                        ? bar_item_display_height
-                          + bar_item->background.padding_right
-                          - bar_item->custom_width
-                        : - bar_item->background.padding_left;
+      *next_position -= bar_item->background.padding_left;
     } else {
-      *next_position += bar_item->has_const_width
-                        ? (int64_t)bar_item->custom_width
-                          - bar_item->background.padding_left
-                        : (bar_item_display_height
-                           + bar_item->background.padding_right);
+      *next_position += bar_item_display_height
+                        + bar_item->background.padding_right;
     }
   }
 

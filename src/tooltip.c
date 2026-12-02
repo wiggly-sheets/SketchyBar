@@ -33,10 +33,20 @@ void tooltip_show(struct tooltip* tooltip, struct bar_item* host, CGRect anchor)
   background_set_height(&tooltip->text.background, height);
 
   CGPoint origin = anchor.origin;
-  origin.x += ((int)anchor.size.width - (int)width) / 2;
-  origin.y += (g_bar_manager.position == POSITION_BOTTOM
-               ? -(int)height
-               : anchor.size.height);
+  if (g_bar_manager.position == POSITION_LEFT) {
+    // A side bar has no room above or below the item inside the strip, so the
+    // tooltip sits beside it instead.
+    origin.x += (int)anchor.size.height;
+    origin.y += ((int)anchor.size.height - (int)height) / 2;
+  } else if (g_bar_manager.position == POSITION_RIGHT) {
+    origin.x -= (int)width;
+    origin.y += ((int)anchor.size.height - (int)height) / 2;
+  } else {
+    origin.x += ((int)anchor.size.width - (int)width) / 2;
+    origin.y += (g_bar_manager.position == POSITION_BOTTOM
+                 ? -(int)height
+                 : anchor.size.height);
+  }
 
   uint32_t did = 0, count = 0;
   CGGetDisplaysWithPoint(anchor.origin, 1, &did, &count);
@@ -45,6 +55,9 @@ void tooltip_show(struct tooltip* tooltip, struct bar_item* host, CGRect anchor)
     if (origin.x + width > CGRectGetMaxX(bounds))
       origin.x = CGRectGetMaxX(bounds) - width;
     if (origin.x < bounds.origin.x) origin.x = bounds.origin.x;
+    if (origin.y + height > CGRectGetMaxY(bounds))
+      origin.y = CGRectGetMaxY(bounds) - height;
+    if (origin.y < bounds.origin.y) origin.y = bounds.origin.y;
   }
 
   window_open(&tooltip->window, (CGRect){origin, {width, height}});

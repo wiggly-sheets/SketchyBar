@@ -6,8 +6,13 @@ struct background {
   float clip;
   bool overrides_height;
 
+  // On a horizontal bar these are the insets at each end of the row; on a
+  // side bar they inset the item inside the strip and also start the stack.
   int padding_left;
   int padding_right;
+  // Screen coordinates, not bar coordinates: x_offset is always horizontal
+  // and y_offset always vertical, so on a side bar y_offset moves the content
+  // along the stack and x_offset moves it across the strip.
   int x_offset;
   int y_offset;
   uint32_t border_width;

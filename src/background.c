@@ -158,9 +158,16 @@ void background_clip_bar(struct background* background, int offset, struct bar* 
   struct background* clip = background_get_clip(background, bar->adid);
   background_update_clip(background, clip);
 
+  // The offset is how far the bar has scrolled along its own axis, so a side
+  // bar applies it to y while x keeps the plain x_offset.
+  bool vertical = g_bar_manager.position == POSITION_LEFT
+                  || g_bar_manager.position == POSITION_RIGHT;
+
   CGRect background_bounds = background->bounds;
-  background_bounds.origin.x += offset + background->x_offset;
+  background_bounds.origin.x += background->x_offset;
   background_bounds.origin.y += background->y_offset;
+  if (vertical) background_bounds.origin.y += offset;
+  else          background_bounds.origin.x += offset;
 
   clip_rect(bar->window.surface->context,
             background_bounds,

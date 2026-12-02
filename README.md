@@ -179,6 +179,17 @@ sketchybar --add item clock left \
            --subscribe clock routine system_woke
 ```
 
+On a side bar `padding_left` and `padding_right` inset the item across the
+strip as well as starting the stack, so a `padding_left=8` keeps the icons off
+the screen edge. Item windows are widened to hold their shadow, and clipping
+follows the stack, so a scrolling label fades along the bar instead of across
+it. Tooltips sit beside the strip, and a popup that would run past the screen
+edge is moved back inside the display.
+
+`x_offset` and `y_offset` are screen coordinates on every bar: `x_offset` moves
+the content horizontally and `y_offset` vertically. On a side bar that means
+`y_offset` moves it along the stack.
+
 A bottom bar keeps the horizontal layout, and its popups and tooltips open
 upward instead of over the bar. An invalid position is rejected with an error
 instead of silently applying the top layout.
