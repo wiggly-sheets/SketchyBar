@@ -185,7 +185,7 @@ static void event_mouse_entered(void* context) {
     if (adid > 0) popup_set_target_adid(&bar_item->popup, adid);
   }
 
-  bar_manager_handle_mouse_entered(&g_bar_manager, bar_item);
+  bar_manager_handle_mouse_entered(&g_bar_manager, bar_item, window);
 }
 
 static void event_mouse_exited(void* context) {
