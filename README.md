@@ -84,7 +84,9 @@ brew install sketchybar-fork
 ```
 
 > [!IMPORTANT]
-> The formula is named `sketchybar-fork`. It conflicts with the upstream `sketchybar` formula, so uninstall that one first if you have it:
+> The formula is named `sketchybar-fork`, because the upstream formula owns the
+> name `sketchybar`. If you have the upstream formula installed and linked,
+> Homebrew stops with a conflict. Uninstall it first:
 >
 > ```sh
 > brew uninstall --formula sketchybar
@@ -93,16 +95,17 @@ brew install sketchybar-fork
 ### Manual
 
 1. Download the file for your Mac from the [releases page](https://github.com/wiggly-sheets/SketchyBar/releases).
-2. Decompress it:
+2. Decompress it. The archive stores no file name, so name the result yourself:
 
    ```sh
-   gunzip -N sketchybar-<version>-arm64-macos.gz
+   gunzip -c sketchybar-<version>-arm64-macos.gz > sketchybar
+   chmod 0555 sketchybar
    ```
 
 3. Install it somewhere on your `PATH`:
 
    ```sh
-   install -m 0555 sketchybar /usr/local/bin/sketchybar
+   sudo install -m 0555 sketchybar /usr/local/bin/sketchybar
    ```
 
 4. Confirm the version:
