@@ -21,8 +21,13 @@ void background_init(struct background* background) {
   background->x_offset = 0;
   background->y_offset = 0;
 
+  background->gradient_enabled = false;
+  background->gradient_angle = 0.f;
+
   color_init(&background->color, 0x00000000);
   color_init(&background->border_color, 0x00000000);
+  color_init(&background->gradient_color_1, 0x00000000);
+  color_init(&background->gradient_color_2, 0x00000000);
   shadow_init(&background->shadow);
   image_init(&background->image);
 }
@@ -72,6 +77,31 @@ static bool background_set_clip(struct background* background, float clip) {
 
 static bool background_set_border_color(struct background* background, uint32_t color) {
   return color_set_hex(&background->border_color, color);
+}
+
+bool background_set_gradient_enabled(struct background* background, bool enabled) {
+  bool changed = background->gradient_enabled != enabled;
+  background->gradient_enabled = enabled;
+  if (enabled) changed |= background_set_enabled(background, true);
+  return changed;
+}
+
+bool background_set_gradient_angle(struct background* background, float angle) {
+  if (background->gradient_angle == angle) return false;
+  background->gradient_angle = angle;
+  return true;
+}
+
+bool background_set_gradient_color_1(struct background* background, uint32_t color) {
+  bool changed = color_set_hex(&background->gradient_color_1, color);
+  background_set_gradient_enabled(background, true);
+  return changed;
+}
+
+bool background_set_gradient_color_2(struct background* background, uint32_t color) {
+  bool changed = color_set_hex(&background->gradient_color_2, color);
+  background_set_gradient_enabled(background, true);
+  return changed;
 }
 
 static bool background_set_border_width(struct background* background, uint32_t border_width) {
@@ -213,11 +243,61 @@ static void draw_rect(CGContextRef context, CGRect region, struct color* fill_co
   CFRelease(path);
 }
 
+static void draw_gradient(CGContextRef context, struct background* background, CGRect region) {
+  CGFloat angle = (CGFloat)background->gradient_angle * ((CGFloat)M_PI / 180.f);
+  CGPoint centre = {CGRectGetMidX(region), CGRectGetMidY(region)};
+  CGPoint start = {centre.x - cos(angle) * region.size.width / 2.f,
+                   centre.y - sin(angle) * region.size.height / 2.f};
+  CGPoint end = {centre.x + cos(angle) * region.size.width / 2.f,
+                 centre.y + sin(angle) * region.size.height / 2.f};
+
+  CGFloat components[8] = {background->gradient_color_1.r,
+                           background->gradient_color_1.g,
+                           background->gradient_color_1.b,
+                           background->gradient_color_1.a,
+                           background->gradient_color_2.r,
+                           background->gradient_color_2.g,
+                           background->gradient_color_2.b,
+                           background->gradient_color_2.a};
+
+  CGColorSpaceRef color_space = CGColorSpaceCreateDeviceRGB();
+  CGGradientRef gradient = CGGradientCreateWithColorComponents(color_space,
+                                                               components,
+                                                               NULL,
+                                                               2);
+
+  uint32_t corner_radius = background->corner_radius;
+  if (corner_radius > region.size.height / 2.f
+      || corner_radius > region.size.width / 2.f)
+    corner_radius = region.size.height > region.size.width
+                    ? region.size.width / 2.f
+                    : region.size.height / 2.f;
+
+  CGMutablePathRef path = CGPathCreateMutable();
+  CGPathAddRoundedRect(path, NULL, region, corner_radius, corner_radius);
+
+  CGContextSaveGState(context);
+  CGContextAddPath(context, path);
+  CGContextClip(context);
+  CGContextDrawLinearGradient(context,
+                              gradient,
+                              start,
+                              end,
+                              kCGGradientDrawsBeforeStartLocation
+                              | kCGGradientDrawsAfterEndLocation);
+  CGContextRestoreGState(context);
+
+  CFRelease(path);
+  CGGradientRelease(gradient);
+  CGColorSpaceRelease(color_space);
+}
+
 void background_draw(struct background* background, CGContextRef context) {
   if (!background->enabled) return;
 
   if ((background->border_color.a == 0 || background->border_width == 0)
       && (background->color.a == 0)
+      && !background->gradient_enabled
       && !background->shadow.enabled
       && !background->image.enabled                                      ) {
     // The background is enabled but has no content.
@@ -237,12 +317,26 @@ void background_draw(struct background* background, CGContextRef context) {
               &background->shadow.color);
   }
 
-  draw_rect(context,
-            background_bounds,
-            &background->color,
-            background->corner_radius,
-            background->border_width,
-            &background->border_color);
+  if (background->gradient_enabled) {
+    draw_gradient(context, background, background_bounds);
+
+    // The gradient is the fill, so only the border is drawn on top.
+    struct color fill = background->color;
+    fill.a = 0.f;
+    draw_rect(context,
+              background_bounds,
+              &fill,
+              background->corner_radius,
+              background->border_width,
+              &background->border_color);
+  } else {
+    draw_rect(context,
+              background_bounds,
+              &background->color,
+              background->corner_radius,
+              background->border_width,
+              &background->border_color);
+  }
 
   if (background->image.enabled)
     image_draw(&background->image, context);
@@ -276,7 +370,11 @@ void background_serialize(struct background* background, char* indent, FILE* rsp
                "%s\"padding_right\": %d,\n"
                "%s\"x_offset\": %d,\n"
                "%s\"y_offset\": %d,\n"
-               "%s\"clip\": %f,\n",
+               "%s\"clip\": %f,\n"
+               "%s\"gradient\": \"%s\",\n"
+               "%s\"gradient_angle\": %f,\n"
+               "%s\"gradient_color_1\": \"0x%x\",\n"
+               "%s\"gradient_color_2\": \"0x%x\",\n",
                indent, format_bool(background->enabled),
                indent, background->color.hex,
                indent, background->border_color.hex,
@@ -287,7 +385,11 @@ void background_serialize(struct background* background, char* indent, FILE* rsp
                indent, background->padding_right,
                indent, background->x_offset,
                indent, background->y_offset,
-               indent, background->clip                                                       );
+               indent, background->clip,
+               indent, format_bool(background->gradient_enabled),
+               indent, background->gradient_angle,
+               indent, background->gradient_color_1.hex,
+               indent, background->gradient_color_2.hex                                       );
 
   char deeper_indent[strlen(indent) + 2];
   snprintf(deeper_indent, strlen(indent) + 2, "%s\t", indent);
@@ -383,6 +485,12 @@ bool background_parse_sub_domain(struct background* background, FILE* rsp, struc
                       token_to_string(get_token(&message)),
                       rsp                                  );
   }
+  else if (token_equals(property, SUB_DOMAIN_GRADIENT)) {
+    struct token token = get_token(&message);
+    return background_set_gradient_enabled(background,
+                                           evaluate_boolean_state(token,
+                                                                  background->gradient_enabled));
+  }
   else {
     struct key_value_pair key_value_pair = get_key_value_pair(property.text,
                                                               '.'           );
@@ -405,6 +513,32 @@ bool background_parse_sub_domain(struct background* background, FILE* rsp, struc
                                       rsp,
                                       entry,
                                       message                   );
+      }
+      else if (token_equals(subdom, SUB_DOMAIN_GRADIENT)) {
+        struct key_value_pair gradient = get_key_value_pair(entry.text, '.');
+        struct token name = gradient.key
+                            ? (struct token){ gradient.key,
+                                              strlen(gradient.key) }
+                            : entry;
+        struct token token = get_token(&message);
+
+        if (token_equals(name, PROPERTY_GRADIENT_COLOR_1)) {
+          needs_refresh |= background_set_gradient_color_1(background,
+                                                           token_to_int(token));
+        }
+        else if (token_equals(name, PROPERTY_GRADIENT_COLOR_2)) {
+          needs_refresh |= background_set_gradient_color_2(background,
+                                                           token_to_int(token));
+        }
+        else if (token_equals(name, PROPERTY_ANGLE)) {
+          needs_refresh |= background_set_gradient_angle(background,
+                                                         token_to_float(token));
+        }
+        else {
+          respond(rsp, "[!] Background: Invalid gradient property '%s'\n", entry.text);
+          return false;
+        }
+        return needs_refresh;
       }
       else {
         respond(rsp, "[!] Background: Invalid subdomain '%s'\n", subdom.text);

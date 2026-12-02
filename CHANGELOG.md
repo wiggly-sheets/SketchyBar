@@ -6,6 +6,17 @@ All notable changes to this fork are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Bar backgrounds accept a linear gradient through `background.gradient`,
+  `background.gradient.color_1`, `background.gradient.color_2` and
+  `background.gradient.angle`.
+
+### Fixed
+
+- The scroll wheel is read along the bar's axis, so a side bar no longer needs a
+  horizontal scroll gesture.
+
 ## [2.29.0] - 2026-12-02
 
 ### Changed

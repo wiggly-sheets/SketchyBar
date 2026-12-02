@@ -52,6 +52,9 @@
 #define SUB_DOMAIN_FONT                        "font"
 #define SUB_DOMAIN_COLOR                       "color"
 #define SUB_DOMAIN_BORDER_COLOR                "border_color"
+#define SUB_DOMAIN_GRADIENT                    "gradient"
+#define PROPERTY_GRADIENT_COLOR_1              "color_1"
+#define PROPERTY_GRADIENT_COLOR_2              "color_2"
 #define SUB_DOMAIN_HIGHLIGHT_COLOR             "highlight_color"
 #define SUB_DOMAIN_FILL_COLOR                  "fill_color"
 

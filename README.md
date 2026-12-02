@@ -194,6 +194,33 @@ A bottom bar keeps the horizontal layout, and its popups and tooltips open
 upward instead of over the bar. An invalid position is rejected with an error
 instead of silently applying the top layout.
 
+### Bar materials
+
+A bar background is a solid colour by default. Two more materials use the same
+`background.` properties:
+
+```sh
+# A linear gradient. The angle is in degrees, counter-clockwise from a
+# left-to-right gradient, so 90 runs bottom to top.
+sketchybar --bar background.gradient=on \
+                 background.gradient.color_1=0x30ff9f0a \
+                 background.gradient.color_2=0x300a84ff \
+                 background.gradient.angle=90
+
+# Glass: a real WindowServer backdrop blur under a translucent fill.
+sketchybar --bar blur_radius=25 \
+                 background.color=0x30ffffff \
+                 background.corner_radius=12 \
+                 background.border_width=1 \
+                 background.border_color=0x40ffffff
+```
+
+`background.gradient` replaces the solid fill and keeps the border drawn on top;
+setting either colour turns it on. `blur_radius` is the window backdrop blur the
+system uses for its own panels, so a translucent fill over it reads as glass.
+Items and popups take their own `blur_radius`. A background image can be turned
+with `background.image.rotation=<degrees>`, which animates like any other float.
+
 Add an item that is not part of upstream:
 
 ```sh

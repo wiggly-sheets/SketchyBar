@@ -434,24 +434,29 @@ static void event_mouse_exited(void* context) {
 #define SCROLL_TIMEOUT 150000000
 struct {
   uint64_t timestamp;
-  int delta_y;
+  // Accumulated along the axis the bar runs on, so a side bar counts the
+  // horizontal wheel delta.
+  int delta;
 } g_scroll_info;
 
 static void event_mouse_scrolled(void* context) {
   CGPoint point = CGEventGetLocation(context);
   uint32_t wid = get_wid_from_cg_event(context);
+  bool vertical = g_bar_manager.position == POSITION_LEFT
+                  || g_bar_manager.position == POSITION_RIGHT;
   int scroll_delta
     = CGEventGetIntegerValueField(context,
-        kCGScrollWheelEventDeltaAxis1);
+        vertical ? kCGScrollWheelEventDeltaAxis2
+                 : kCGScrollWheelEventDeltaAxis1);
   uint32_t modifier_keys = CGEventGetFlags(context);
 
   uint64_t event_time = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW_APPROX);
   if (g_scroll_info.timestamp + SCROLL_TIMEOUT > event_time) {
-    g_scroll_info.delta_y += scroll_delta;
+    g_scroll_info.delta += scroll_delta;
     return;
   } else {
     if (g_scroll_info.timestamp + 2*SCROLL_TIMEOUT < event_time)
-      g_scroll_info.delta_y = 0;
+      g_scroll_info.delta = 0;
     g_scroll_info.timestamp
       = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW_APPROX);
   }
@@ -472,12 +477,12 @@ static void event_mouse_scrolled(void* context) {
           && !bar_manager_mouse_over_any_popup(&g_bar_manager)) {
         bar_manager_handle_mouse_scrolled_global(&g_bar_manager,
                                                  scroll_delta
-                                                 + g_scroll_info.delta_y,
+                                                 + g_scroll_info.delta,
                                                  bar->adid,
                                                  modifier_keys           );
       }
 
-      g_scroll_info.delta_y = 0;
+      g_scroll_info.delta = 0;
       return;
     }
 
@@ -488,24 +493,24 @@ static void event_mouse_scrolled(void* context) {
           && !bar_manager_mouse_over_any_bar(&g_bar_manager)) {
         bar_manager_handle_mouse_scrolled_global(&g_bar_manager,
                                                  scroll_delta
-                                                 + g_scroll_info.delta_y,
+                                                 + g_scroll_info.delta,
                                                  popup->adid,
                                                  modifier_keys           );
       }
 
-      g_scroll_info.delta_y = 0;
+      g_scroll_info.delta = 0;
       return;
     }
   }
 
   bar_item_on_scroll(bar_item,
-                     scroll_delta + g_scroll_info.delta_y,
+                     scroll_delta + g_scroll_info.delta,
                      modifier_keys                        );
 
   if (bar_item && bar_item->needs_update)
     bar_manager_refresh(&g_bar_manager, false);
 
-  g_scroll_info.delta_y = 0;
+  g_scroll_info.delta = 0;
 }
 
 

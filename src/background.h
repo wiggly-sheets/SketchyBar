@@ -24,6 +24,13 @@ struct background {
   struct color color;
   struct color border_color;
 
+  // A linear gradient replaces the solid colour when enabled. The angle is in
+  // degrees, counter-clockwise from a left-to-right gradient.
+  bool gradient_enabled;
+  float gradient_angle;
+  struct color gradient_color_1;
+  struct color gradient_color_2;
+
   struct background** clips;
   uint32_t num_clips;
 };
@@ -38,6 +45,10 @@ bool background_set_color(struct background* background, uint32_t color);
 bool background_set_height(struct background* background, uint32_t height);
 bool background_set_padding_left(struct background* background, uint32_t pad);
 bool background_set_padding_right(struct background* background, uint32_t pad);
+bool background_set_gradient_enabled(struct background* background, bool enabled);
+bool background_set_gradient_angle(struct background* background, float angle);
+bool background_set_gradient_color_1(struct background* background, uint32_t color);
+bool background_set_gradient_color_2(struct background* background, uint32_t color);
 
 void background_draw(struct background* background, CGContextRef context);
 
