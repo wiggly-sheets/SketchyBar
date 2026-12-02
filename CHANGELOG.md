@@ -6,6 +6,8 @@ All notable changes to this fork are recorded here. The format follows
 
 ## [Unreleased]
 
+## [2.26.0] - 2026-12-02
+
 ### Added
 
 - Hover tooltips: the item property `tooltip` shows a small window with the text while the pointer rests on the item.
