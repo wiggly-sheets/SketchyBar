@@ -6,6 +6,27 @@ All notable changes to this fork are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- ANSI SGR colour markup: with `markup=true`, icon and label strings can carry `ESC[38;2;r;g;bm` runs, and text metrics ignore the escape bytes.
+- Shape primitives on an item: `shape.<name>.type` accepts `rect`, `round_rect`, `line` or `circle`, with `color`, `x`, `y`, `width`, `height`, `radius`, `repeat`, `gap`, `anchor` and `flow`. A flowing shape takes room in the item and pushes the label right; an overlay shape draws on top of the bar without affecting layout.
+- `popup.chin` raises the popup content from the popup top edge.
+- A `--display <selector>` argument before `--bar` scopes `topmost` and `show_in_fullscreen` to a set of displays. Selectors take arrangement indices and the keywords `all`, `main` and `notched`, and negate a term with `!`.
+- `--query bar` reports `topmost` as a selector and adds `topmost_level`.
+
+### Changed
+
+- A `space_change` notification is coalesced into one update, and the event is only posted when a display's space, focus or shown bars actually changed.
+
+### Fixed
+
+- Item windows are never indexed with an arrangement index of zero, which could remove the wrong window mid display change.
+- With `display=main`, the bar keeps its windows across a display change instead of rebuilding them.
+- `--move`, `--clone` and image paths no longer leave dangling pointers, graph samples and alias names are copied on clone, and a move onto itself is ignored.
+- Animations that target an item are cancelled when the item is removed.
+- WindowServer answers are checked before they are read, so a failed display or space query no longer walks a null list.
+- Label width counts leading spaces.
+
 ## [2.26.0] - 2026-12-02
 
 ### Added

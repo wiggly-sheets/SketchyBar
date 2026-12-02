@@ -22,7 +22,7 @@
 </p>
 
 > [!NOTE]
-> This is the **wiggly-sheets fork** of [FelixKratz/SketchyBar](https://github.com/FelixKratz/SketchyBar). It tracks upstream releases and adds a few things this fork needs: ring items, item badges, SF Symbols, image rotation, typographical width, popup grids, better menu-bar item handling, and lower CPU use. It installs from the [wiggly-sheets tap](https://github.com/wiggly-sheets/homebrew-tap) as `sketchybar-fork`, because the name `sketchybar` belongs to the upstream formula.
+> This is the **wiggly-sheets fork** of [FelixKratz/SketchyBar](https://github.com/FelixKratz/SketchyBar). It tracks upstream releases and adds a few things this fork needs: ring items, item badges, SF Symbols, image rotation, typographical width, popup grids, better menu-bar item handling, and lower CPU use. It installs from the [wiggly-sheets tap](https://github.com/wiggly-sheets/homebrew-tap) as `sketchybar`, so use the fully qualified target `wiggly-sheets/tap/sketchybar` to get this build rather than the upstream one.
 
 ![SketchyBar bar with items](images/example.png)
 
@@ -35,6 +35,8 @@ SketchyBar replaces the macOS menu bar with a bar you define yourself. You write
 - Text, icon, graph, slider and progress bar items, plus a **ring** item for circular gauges.
 - Badges on any item, and on rings, with their own font, colour, background and anchor.
 - Popups in a grid, so horizontal popups line up instead of drifting with their content.
+- **Shapes** on an item: rect, round rectangle, line and circle, either flowing in the item's layout or drawn as an overlay. Use them for separators, highlights, pills and markers without creating extra items.
+- **`--display` scoping**: `show_in_fullscreen` and `topmost` can apply to one display, a list of displays, or the main or notched ones, so a laptop and an external monitor can behave differently.
 - Hover **tooltips**: set `tooltip="text"` on an item and a small window shows it while the pointer rests on the item.
 - Everything is set from a script. Run `sketchybar --reload` to apply changes without restarting.
 
@@ -44,6 +46,7 @@ SketchyBar replaces the macOS menu bar with a bar you define yourself. You write
 - Image rotation, for icons that should follow a value such as a wind direction.
 - **Typographical width** for fonts, so a font can use its own advance widths instead of nominal ones.
 - Direct OpenType loading, which fixes spacing on fonts that macOS lays out poorly.
+- **ANSI colour markup** for icons and labels: set `markup=true` and embed `ESC[38;2;r;g;bm` runs to colour part of a string, or reset with `ESC[0m`.
 
 ### Menu bar items
 
@@ -58,6 +61,8 @@ SketchyBar replaces the macOS menu bar with a bar you define yourself. You write
 - The active display is polled at most every 100 ms instead of on every event, which removes a WindowServer round trip from the animation and scroll paths.
 - Bars survive display changes: unchanged bars are kept instead of rebuilt, popups stay on the display of the hovered item, and display reconfiguration is handled off the CoreGraphics callback.
 - Mouse entered and exited events resolve from item windows, so `mouse.entered.global` and `mouse.exited.global` fire on the way in and out of a bar.
+- Space change notifications are coalesced into one update, and `space_change` fires only when a space, a focus or a shown bar actually changed.
+- Removing an item cancels the animations that were still targeting it, and a failed display or space query is skipped instead of dereferenced.
 - Mach messages time out instead of piling up when a client stops reading.
 - Menu item queries release their window list, and scaled application icons sample at high quality.
 
@@ -84,17 +89,16 @@ shasum -a 256 -c checksums.txt
 ```sh
 brew tap wiggly-sheets/homebrew-tap
 brew trust wiggly-sheets/homebrew-tap
-brew install sketchybar-fork
+brew install wiggly-sheets/tap/sketchybar
 ```
 
-> [!IMPORTANT]
-> The formula is named `sketchybar-fork`, because the upstream formula owns the
-> name `sketchybar`. If you have the upstream formula installed and linked,
-> Homebrew stops with a conflict. Uninstall it first:
->
-> ```sh
-> brew uninstall --formula sketchybar
-> ```
+The formula is named `sketchybar`, the same name the upstream tap uses. If you
+have the upstream formula installed, uninstall it first, and always install and
+upgrade with the fully qualified name so Homebrew picks this tap:
+
+```sh
+brew uninstall --formula sketchybar
+```
 
 ### Manual
 
@@ -126,7 +130,7 @@ With Homebrew:
 
 ```sh
 brew update
-brew upgrade sketchybar-fork
+brew upgrade wiggly-sheets/tap/sketchybar
 ```
 
 With a manual install, download the new file and repeat the install steps. The tap follows the latest release, so `brew upgrade` is enough after a new tag.
@@ -160,6 +164,54 @@ sketchybar --add item cpu right \
                  ring.width=20 ring.height=20 \
            --subscribe cpu system_stats
 ```
+
+Colour part of a label, and draw a separator shape:
+
+```sh
+sketchybar --set clock markup=true \
+         label="$(printf '\033[38;2;255;159;10m%s\033[0m' "$(date +%H:%M)")"
+
+sketchybar --add item sep center \
+           --set sep width=1 shape.sep.type=line shape.sep.color=0x33ffffff \
+                 shape.sep.height=-1
+```
+
+Scope a property to one display, and show the bar in fullscreen only on the built-in screen:
+
+```sh
+sketchybar --display 1 --bar show_in_fullscreen=on
+sketchybar --display main --bar topmost=window
+```
+
+### Shape options
+
+Option names live under the shape's own sub-domain, for example `shape.sep.width`.
+
+| Option | Description |
+| --- | --- |
+| `shape.<name>.type` | `rect`, `round_rect`, `line` or `circle`. |
+| `shape.<name>.drawing` | Show or hide the shape without deleting it. |
+| `shape.<name>.flow` | `on` takes room in the item and pushes the label right, `off` draws over the bar without affecting layout. |
+| `shape.<name>.color` | Fill colour, with the usual colour sub-properties. |
+| `shape.<name>.x`, `shape.<name>.y` | Position inside the item bounds. |
+| `shape.<name>.width`, `shape.<name>.height` | Size, where `-1` means the whole item content width or the bar height. |
+| `shape.<name>.radius` | Corner radius for `round_rect`. |
+| `shape.<name>.repeat`, `shape.<name>.gap` | Draw the shape repeatedly, with a gap between copies. |
+| `shape.<name>.anchor` | `l` content left, `i` icon end, `e` content right. |
+
+### Display options
+
+`--display` goes before `--bar` and takes arrangement indices and the keywords
+`all`, `main` and `notched`, separated by commas. Prefix a term with `!` to
+exclude it. The selector applies to `topmost` and `show_in_fullscreen` for that
+command. An invalid selector applies to no display and prints an error.
+
+```sh
+sketchybar --display "1,3" --bar topmost=window
+sketchybar --display "all,!notched" --bar show_in_fullscreen=on
+```
+
+`popup.chin` raises a popup's content from its top edge, in points.
 
 ### Ring options
 
