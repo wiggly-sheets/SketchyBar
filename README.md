@@ -162,7 +162,7 @@ sketchybar --add item cpu right \
 | `ring.percentage` | Fill amount in percent, `0` to `100`. |
 | `ring.color`, `ring.track_color` | Fill and track colours, with the usual colour sub-properties. |
 | `ring.line_width` | Stroke width in points. |
-| `ring.width`, `ring.height` | Ring size. |
+| `ring.width` | Ring diameter. The item height follows from it. |
 | `ring.start_angle` | Where the ring starts, in degrees. |
 | `ring.clockwise` | Direction of the fill. |
 | `ring.cap` | `round`, `butt` or `square`. |
