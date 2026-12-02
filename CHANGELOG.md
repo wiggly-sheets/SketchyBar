@@ -6,6 +6,8 @@ All notable changes to this fork are recorded here. The format follows
 
 ## [Unreleased]
 
+## [2.25.0] - 2026-12-02
+
 ### Added
 
 - Ring item type (`type=ring`) with value, percentage, colour, track colour, line width, start angle, direction, cap, marker and badge options.
