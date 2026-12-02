@@ -35,6 +35,7 @@ SketchyBar replaces the macOS menu bar with a bar you define yourself. You write
 - Text, icon, graph, slider and progress bar items, plus a **ring** item for circular gauges.
 - Badges on any item, and on rings, with their own font, colour, background and anchor.
 - Popups in a grid, so horizontal popups line up instead of drifting with their content.
+- **Side and bottom bars**: set `position=bottom`, `left` or `right`. A side bar stacks its items vertically inside the bar's thickness, and brackets group the stack the same way they group a horizontal row.
 - **Shapes** on an item: rect, round rectangle, line and circle, either flowing in the item's layout or drawn as an overlay. Use them for separators, highlights, pills and markers without creating extra items.
 - **`--display` scoping**: `show_in_fullscreen` and `topmost` can apply to one display, a list of displays, or the main or notched ones, so a laptop and an external monitor can behave differently.
 - Hover **tooltips**: set `tooltip="text"` on an item and a small window shows it while the pointer rests on the item.
@@ -124,6 +125,16 @@ brew uninstall --formula sketchybar
 
 The output looks like `sketchybar-v2.25.0`.
 
+### Running at login
+
+With the Homebrew formula you can let `brew services` own the login agent:
+
+```sh
+brew services start wiggly-sheets/tap/sketchybar
+```
+
+Stop it with `brew services stop wiggly-sheets/tap/sketchybar`. A manual install needs its own launch agent; see the `sketchybarrc` notes in your own dotfiles, because the plist path is yours to choose.
+
 ## Updating
 
 With Homebrew:
@@ -154,6 +165,23 @@ Reload it after an edit:
 ```sh
 sketchybar --reload
 ```
+
+### Place the bar
+
+`position` accepts `top`, `bottom`, `left` and `right`. `height` is the bar's
+thickness, so on a side bar it is the width of the strip. A side bar stacks its
+items down the screen, which means labels have to fit inside that thickness:
+
+```sh
+sketchybar --bar position=left height=40 padding_left=8 padding_right=8
+sketchybar --add item clock left \
+           --set clock label.drawing=off icon=sf.clock \
+           --subscribe clock routine system_woke
+```
+
+A bottom bar keeps the horizontal layout, and its popups and tooltips open
+upward instead of over the bar. An invalid position is rejected with an error
+instead of silently applying the top layout.
 
 Add an item that is not part of upstream:
 

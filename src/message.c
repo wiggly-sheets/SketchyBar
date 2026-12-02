@@ -459,8 +459,11 @@ static bool handle_domain_bar(FILE *rsp, struct token domain, char *message) {
     needs_refresh = bar_manager_set_displays(&g_bar_manager, display_pattern);
   } else if (token_equals(command, PROPERTY_POSITION)) {
     struct token position = get_token(&message);
-    if (position.length > 0)
+    if (position.length > 0 && bar_manager_position_valid(position.text[0])) {
       needs_refresh = bar_manager_set_position(&g_bar_manager, position.text[0]);
+    } else {
+      respond(rsp, "[!] Bar: Invalid position '%s'\n", position.text);
+    }
   } else if (token_equals(command, PROPERTY_CLIP)) {
     respond(rsp, "[!] Bar: Invalid property 'clip'\n");
   } else if (token_equals(command, PROPERTY_HEIGHT)) {

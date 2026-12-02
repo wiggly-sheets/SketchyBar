@@ -6,6 +6,15 @@ All notable changes to this fork are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Left and right bars: `position=left` and `position=right` stack items vertically inside the bar's thickness, and brackets group that stack.
+- `brew services start sketchybar` runs the bar as a login agent, from the `service` block in the tap formula.
+
+### Changed
+
+- `position` is validated. An unknown value is rejected with an error instead of falling back to the top layout, and `--query bar` reports `top`, `bottom`, `left` or `right`.
+
 ## [2.27.0] - 2026-12-02
 
 ### Added

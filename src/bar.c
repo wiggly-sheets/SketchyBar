@@ -470,6 +470,26 @@ static void bar_calculate_bounds_left_right(struct bar* bar) {
                            + bar_item->background.padding_right);
     }
   }
+
+  for (int i = 0; i < g_bar_manager.bar_item_count; i++) {
+    struct bar_item* bar_item = g_bar_manager.bar_items[i];
+
+    if (bar_item->type != BAR_COMPONENT_GROUP
+        || bar_item->position == POSITION_POPUP
+        || !bar_draws_item(bar, bar_item)) {
+      continue;
+    }
+
+    group_calculate_bounds(bar_item->group,
+                           bar,
+                           g_bar_manager.background.bounds.size.height / 2);
+    window_set_frame(bar_item_get_window(bar_item->group->members[0],
+                                         bar->adid                   ),
+                     bar_item->group->bounds                           );
+
+    if (bar_item->popup.drawing)
+      bar_calculate_popup_anchor_for_bar_item(bar, bar_item);
+  }
 }
 
 void bar_calculate_bounds(struct bar* bar) {

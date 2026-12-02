@@ -1,5 +1,12 @@
 #include "group.h"
 #include "bar.h"
+#include "bar_manager.h"
+
+// A side bar stacks its items, so member order follows y instead of x.
+static bool group_is_vertical(void) {
+  return g_bar_manager.position == POSITION_LEFT
+      || g_bar_manager.position == POSITION_RIGHT;
+}
 
 static struct bar_item* group_get_first_member(struct group* group, struct bar* bar) {
   if (group->num_members == 1) return NULL;
@@ -12,8 +19,10 @@ static struct bar_item* group_get_first_member(struct group* group, struct bar* 
     if (bar_draws_item(bar, member)) {
       struct window* window = bar_item_peek_window(member, bar->adid);
       if (!window) continue;
-      if (window->origin.x < min) {
-        min = window->origin.x;
+      int origin = group_is_vertical() ? window->origin.y
+                                       : window->origin.x;
+      if (origin < min) {
+        min = origin;
         first_item = member;
       }
     }
@@ -33,8 +42,11 @@ static struct bar_item* group_get_last_member(struct group* group, struct bar* b
     if (bar_draws_item(bar, member)) {
       struct window* window = bar_item_peek_window(member, bar->adid);
       if (!window) continue;
-      if (window->origin.x + window->frame.size.width > max) {
-        max = window->origin.x + window->frame.size.width;
+      int end = group_is_vertical()
+                ? window->origin.y + window->frame.size.height
+                : window->origin.x + window->frame.size.width;
+      if (end > max) {
+        max = end;
         last_item = member;
       }
     }
@@ -83,6 +95,14 @@ uint32_t group_get_length(struct group* group, struct bar* bar) {
             + group->first_item->background.padding_left
             - group->first_window->origin.x;
 
+  if (group_is_vertical()) {
+    len = group->last_window->origin.y
+          + group->last_window->frame.size.height
+          + group->last_item->background.padding_right
+          + group->first_item->background.padding_left
+          - group->first_window->origin.y;
+  }
+
   return max(len, 0);
 }
 
@@ -123,6 +143,25 @@ void group_calculate_bounds(struct group* group, struct bar* bar, uint32_t y) {
   uint32_t group_length = group_get_length(group, bar);
   CGPoint shadow_offsets = bar_item_calculate_shadow_offsets(group->members[0]);
   
+
+  if (group_is_vertical()) {
+    int group_origin_y = group->first_window->origin.y
+                         - group->first_item->background.padding_left;
+
+    group->bounds = (CGRect){{group->first_window->origin.x,
+                              group_origin_y},
+                             {group->first_window->frame.size.width,
+                              group_length
+                              + shadow_offsets.x
+                              + shadow_offsets.y}};
+
+    background_calculate_bounds(&group->members[0]->background,
+                                y + group->members[0]->y_offset,
+                                group_origin_y + group_get_length(group, bar) / 2.f,
+                                group->first_window->frame.size.width,
+                                group_get_length(group, bar));
+    return;
+  }
 
   group->bounds = (CGRect){{group->first_window->origin.x
                             - group->first_item->background.padding_left,

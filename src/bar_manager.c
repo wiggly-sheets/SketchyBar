@@ -220,7 +220,22 @@ bool bar_manager_set_background_blur(struct bar_manager* bar_manager, uint32_t r
   return false;
 }
 
+static char* format_bar_position(char position) {
+  if (position == POSITION_BOTTOM) return "bottom";
+  if (position == POSITION_LEFT) return "left";
+  if (position == POSITION_RIGHT) return "right";
+  return "top";
+}
+
+bool bar_manager_position_valid(char pos) {
+  return pos == POSITION_TOP
+      || pos == POSITION_BOTTOM
+      || pos == POSITION_LEFT
+      || pos == POSITION_RIGHT;
+}
+
 bool bar_manager_set_position(struct bar_manager* bar_manager, char pos) {
+  if (!bar_manager_position_valid(pos)) return false;
   if (bar_manager->position == pos) return false;
   bar_manager->position = pos;
   bar_manager->bar_needs_resize = true;
@@ -1511,8 +1526,7 @@ void bar_manager_serialize(struct bar_manager* bar_manager, FILE* rsp) {
                "%s\"show_in_fullscreen\": \"%s\",\n"
                "%s\"blur_radius\": %u,\n"
                "%s\"margin\": %d,\n",
-               indent, bar_manager->position == POSITION_BOTTOM
-                                              ? "bottom" : "top",
+               indent, format_bar_position(bar_manager->position),
                indent, topmost,
                indent, format_topmost_level(bar_manager),
                indent, format_bool(bar_manager->sticky),
