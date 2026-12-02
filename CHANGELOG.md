@@ -6,6 +6,8 @@ All notable changes to this fork are recorded here. The format follows
 
 ## [Unreleased]
 
+## [2.30.0] - 2026-12-02
+
 ### Added
 
 - Bar backgrounds accept a linear gradient through `background.gradient`,

@@ -30,7 +30,7 @@
 #define MAJOR 2
 #endif
 #ifndef MINOR
-#define MINOR 29
+#define MINOR 30
 #endif
 #ifndef PATCH
 #define PATCH 0
