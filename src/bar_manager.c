@@ -29,6 +29,7 @@ void bar_manager_init(struct bar_manager* bar_manager) {
   bar_manager->bar_item_count = 0;
   bar_manager->displays = DISPLAY_ALL_PATTERN;
   bar_manager->position = POSITION_TOP;
+  bar_manager->label_rotation = 0;
   bar_manager->shadow = false;
   bar_manager->blur_radius = 0;
   bar_manager->margin = 0;
@@ -240,6 +241,15 @@ bool bar_manager_set_position(struct bar_manager* bar_manager, char pos) {
   bar_manager->position = pos;
   bar_manager->bar_needs_resize = true;
   // Only a top bar is lifted over the menu bar strip, so the level can change.
+  bar_manager->needs_ordering = true;
+  return true;
+}
+
+bool bar_manager_set_label_rotation(struct bar_manager* bar_manager, int degrees) {
+  if (bar_manager->label_rotation == degrees) return false;
+  bar_manager->label_rotation = degrees;
+  // Turning the items changes how much stack each one takes.
+  bar_manager->bar_needs_resize = true;
   bar_manager->needs_ordering = true;
   return true;
 }
@@ -1517,6 +1527,7 @@ void bar_manager_serialize(struct bar_manager* bar_manager, FILE* rsp) {
 
   fprintf(rsp, "{\n"
                "%s\"position\": \"%s\",\n"
+               "%s\"label_rotation\": %d,\n"
                "%s\"topmost\": \"%s\",\n"
                "%s\"topmost_level\": \"%s\",\n"
                "%s\"sticky\": \"%s\",\n"
@@ -1527,6 +1538,7 @@ void bar_manager_serialize(struct bar_manager* bar_manager, FILE* rsp) {
                "%s\"blur_radius\": %u,\n"
                "%s\"margin\": %d,\n",
                indent, format_bar_position(bar_manager->position),
+               indent, bar_manager->label_rotation,
                indent, topmost,
                indent, format_topmost_level(bar_manager),
                indent, format_bool(bar_manager->sticky),

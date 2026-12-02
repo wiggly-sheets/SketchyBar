@@ -54,6 +54,8 @@ struct bar_manager {
 
   uint32_t displays;
   char position;
+  // Degrees the bar items turn by on a side bar; 0 leaves them upright.
+  int label_rotation;
 
   int margin;
   uint32_t blur_radius;
@@ -98,6 +100,7 @@ bool bar_manager_set_bar_height(struct bar_manager* bar_manager, int height);
 bool bar_manager_set_background_blur(struct bar_manager* bar_manager, uint32_t radius);
 bool bar_manager_position_valid(char pos);
 bool bar_manager_set_position(struct bar_manager* bar_manager, char pos);
+bool bar_manager_set_label_rotation(struct bar_manager* bar_manager, int degrees);
 bool bar_manager_set_spaces(struct bar_manager* bar_manager, bool value);
 bool bar_manager_set_spaces_for_all_displays(struct bar_manager* bar_manager, bool value);
 bool bar_manager_set_displays(struct bar_manager* bar_manager, uint32_t displays);

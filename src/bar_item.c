@@ -588,6 +588,17 @@ uint32_t bar_item_get_height(struct bar_item* bar_item) {
   return max(item_height, background_height);
 }
 
+void bar_item_side_extents(struct bar_item* bar_item, bool rotated,
+                           int64_t* along, int64_t* cross) {
+  int64_t length = bar_item_get_length(bar_item, true);
+  int64_t height = bar_item_get_height(bar_item);
+
+  // A rotated item is drawn on its side, so the length it had becomes the
+  // extent along the stack and the height becomes the extent across it.
+  *along = rotated ? length : height;
+  *cross = rotated ? height : length;
+}
+
 struct window* bar_item_peek_window(struct bar_item* bar_item, uint32_t adid) {
   if (adid < 1 || !bar_item) return NULL;
   if (bar_item->num_windows < adid) return NULL;

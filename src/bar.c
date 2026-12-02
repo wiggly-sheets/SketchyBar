@@ -5,6 +5,8 @@
 #include "misc/helpers.h"
 #include "window.h"
 
+#include <math.h>
+
 extern int workspace_display_notch_height(uint32_t did);
 
 bool bar_draws_item(struct bar* bar, struct bar_item* bar_item) {
@@ -253,9 +255,37 @@ void bar_draw(struct bar* bar, bool forced) {
     // resolved from their entered and exited events.
     window_assign_mouse_tracking_area(window, window->frame);
 
-    CGContextClearRect(window->surface->context, window->frame);
-    bar_item_draw(bar_item, window->surface->context);
-    CGContextFlush(window->surface->context);
+    CGContextRef item_context = window->surface->context;
+    CGContextClearRect(item_context, window->frame);
+
+    if ((g_bar_manager.position == POSITION_LEFT
+         || g_bar_manager.position == POSITION_RIGHT)
+        && g_bar_manager.label_rotation != 0) {
+      // The item is laid out unrotated and then turned around its own centre,
+      // so a label runs along the strip instead of across it.
+      double length = bar_item_get_length(bar_item, true);
+      double height = bar_item_get_height(bar_item);
+      double thickness = g_bar_manager.background.bounds.size.height
+                         - g_bar_manager.background.padding_left
+                         - g_bar_manager.background.padding_right;
+      double origin_x = max(thickness - height, 0.) / 2.
+                        + g_bar_manager.background.padding_left;
+
+      CGContextSaveGState(item_context);
+      CGContextTranslateCTM(item_context, window->frame.size.width / 2.,
+                                          window->frame.size.height / 2.);
+      CGContextRotateCTM(item_context,
+                         g_bar_manager.label_rotation * M_PI / 180.);
+      CGContextTranslateCTM(item_context, -(origin_x + length / 2.),
+                                          -height / 2.);
+      bar_item_draw(bar_item, item_context);
+      CGContextRestoreGState(item_context);
+    }
+    else {
+      bar_item_draw(bar_item, item_context);
+    }
+
+    CGContextFlush(item_context);
     if (!resized) window_flush(window);
   }
 
@@ -418,8 +448,15 @@ static void bar_calculate_bounds_left_right(struct bar* bar) {
       continue;
     } 
 
-    int64_t bar_item_display_height = bar_item_get_height(bar_item);
-    int64_t bar_item_display_length = bar_item_get_length(bar_item, true);
+    // A rotated item is drawn sideways, so its stack extent is what would
+    // otherwise be its length. The cross extent only ever centres it.
+    bool rotated = g_bar_manager.label_rotation != 0;
+    int64_t bar_item_display_height = 0;
+    int64_t bar_item_display_length = 0;
+    bar_item_side_extents(bar_item, rotated,
+                          &bar_item_display_height,
+                          &bar_item_display_length);
+    int64_t bar_item_content_height = bar_item_get_height(bar_item);
     uint32_t x =  0;
     bool rtl = false;
 
@@ -461,11 +498,11 @@ static void bar_calculate_bounds_left_right(struct bar* bar) {
     if (thickness < 0) thickness = 0;
 
     bar_item_calculate_bounds(bar_item,
-                              bar_item_display_height,
+                              bar_item_content_height,
                               (thickness - bar_item_display_length) / 2
                               + g_bar_manager.background.padding_left
                               + max(shadow_offsets.x, 0),
-                              bar_item_display_height / 2.);
+                              bar_item_content_height / 2.);
 
     // The shadow is drawn outside the content, so the window has to be wide
     // enough to hold it or the strip edge clips it.

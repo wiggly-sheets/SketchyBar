@@ -194,6 +194,17 @@ A bottom bar keeps the horizontal layout, and its popups and tooltips open
 upward instead of over the bar. An invalid position is rejected with an error
 instead of silently applying the top layout.
 
+On a side bar the items are upright by default, so a label has to fit inside
+the thickness. `label_rotation` turns every item by the given number of degrees
+so labels run along the strip instead:
+
+```sh
+sketchybar --bar position=left height=40 label_rotation=90
+```
+
+A positive angle reads bottom to top. Rotation only applies to a side bar, and
+each item then takes the stack space its label is long, not its height.
+
 ### Bar materials
 
 A bar background is a solid colour by default. Two more materials use the same

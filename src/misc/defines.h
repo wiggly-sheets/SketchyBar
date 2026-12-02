@@ -76,6 +76,7 @@
 #define PROPERTY_CLOCKWISE                     "clockwise"
 #define PROPERTY_CAP                           "cap"
 #define PROPERTY_BLUR_RADIUS                   "blur_radius"
+#define PROPERTY_LABEL_ROTATION                "label_rotation"
 #define PROPERTY_DRAWING                       "drawing"
 #define PROPERTY_CLIP                          "clip"
 #define PROPERTY_DISTANCE                      "distance"

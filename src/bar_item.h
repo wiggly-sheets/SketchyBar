@@ -138,6 +138,8 @@ bool bar_item_set_media_cover(struct bar_item* bar_item, struct image* image);
 
 uint32_t bar_item_get_length(struct bar_item* bar_item, bool ignore_override);
 uint32_t bar_item_get_height(struct bar_item* bar_item);
+void bar_item_side_extents(struct bar_item* bar_item, bool rotated,
+                           int64_t* along, int64_t* cross);
 
 struct window* bar_item_get_window(struct bar_item* bar_item, uint32_t adid);
 struct window* bar_item_peek_window(struct bar_item* bar_item, uint32_t adid);

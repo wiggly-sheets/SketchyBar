@@ -464,6 +464,9 @@ static bool handle_domain_bar(FILE *rsp, struct token domain, char *message) {
     } else {
       respond(rsp, "[!] Bar: Invalid position '%s'\n", position.text);
     }
+  } else if (token_equals(command, PROPERTY_LABEL_ROTATION)) {
+    needs_refresh = bar_manager_set_label_rotation(&g_bar_manager,
+                                token_to_int(get_token(&message)));
   } else if (token_equals(command, PROPERTY_CLIP)) {
     respond(rsp, "[!] Bar: Invalid property 'clip'\n");
   } else if (token_equals(command, PROPERTY_HEIGHT)) {

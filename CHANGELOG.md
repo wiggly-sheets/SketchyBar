@@ -6,6 +6,11 @@ All notable changes to this fork are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `label_rotation` turns the items of a side bar so labels run along the strip
+  instead of across it. Such an item takes the stack space its label is long.
+
 ## [2.30.0] - 2026-12-02
 
 ### Added
