@@ -1,0 +1,72 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: macos-26
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve the version
+        id: version
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "error: $GITHUB_REF_NAME is not a version tag" >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Check the tag is on the default branch
+        run: |
+          branch="$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null || echo origin/master)"
+          branch="${branch#origin/}"
+          git fetch --quiet origin "$branch"
+          git merge-base --is-ancestor HEAD "origin/$branch"
+
+      - name: Test
+        run: make test
+
+      - name: Build the release artifacts
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: make release-artifacts VERSION="$VERSION"
+
+      - name: Verify the release artifacts
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: make verify VERSION="$VERSION"
+
+      - name: Write the release notes
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          ./scripts/changelog.sh notes "$VERSION" > notes.md
+          printf '\n## Checksums\n\n```\n' >> notes.md
+          cat release/checksums.txt >> notes.md
+          printf '```\n' >> notes.md
+
+      - name: Publish the release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: SketchyBar ${{ steps.version.outputs.version }}
+          tag_name: ${{ github.ref_name }}
+          body_path: notes.md
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          files: |
+            release/sketchybar-${{ steps.version.outputs.version }}-arm64-macos.gz
+            release/sketchybar-${{ steps.version.outputs.version }}-x86_64-macos.gz
+            release/checksums.txt
+          fail_on_unmatched_files: true

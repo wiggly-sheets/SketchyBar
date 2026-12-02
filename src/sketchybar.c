@@ -26,9 +26,15 @@
 #define HELP_OPT_LONG    "--help"
 #define HELP_OPT_SHRT    "-h"
 
+#ifndef MAJOR
 #define MAJOR 2
-#define MINOR 24
+#endif
+#ifndef MINOR
+#define MINOR 25
+#endif
+#ifndef PATCH
 #define PATCH 0
+#endif
 
 #if __MAC_OS_X_VERSION_MAX_ALLOWED >= 140000
 extern CGError SLSWindowManagementBridgeSetDelegate(void* delegate);

@@ -1,99 +1,284 @@
 <p align="center">
-  <img src="images/Sbar.svg" />
+  <img src="images/Sbar.svg" width="260" alt="SketchyBar">
+</p>
+
+<h1 align="center">SketchyBar</h1>
+
+<p align="center">A highly configurable macOS status bar, written in C and scripted from the shell.</p>
+
+<p align="center">
+  <a href="https://github.com/wiggly-sheets/SketchyBar/releases"><img src="https://img.shields.io/github/v/release/wiggly-sheets/SketchyBar?sort=semver&label=release" alt="Latest release"></a>
+  <a href="LICENSE.md"><img src="https://img.shields.io/badge/license-GPL--3.0-blue" alt="License"></a>
+  <a href="https://github.com/wiggly-sheets/SketchyBar/actions/workflows/release.yml"><img src="https://img.shields.io/github/actions/workflow/status/wiggly-sheets/SketchyBar/release.yml?label=build" alt="Build status"></a>
+  <img src="https://img.shields.io/badge/macOS-11%2B-lightgrey" alt="macOS 11 or later">
 </p>
 
 <p align="center">
-<a href="https://felixkratz.github.io/SketchyBar/setup">Install</a>
-<span> • </span>
-<a href="https://felixkratz.github.io/SketchyBar/config/bar">Documentation</a> 
-<span> • </span> 
-<a href="https://github.com/FelixKratz/SketchyBar/discussions/47?sort=top">Setups</a>
-<span> • </span> 
-<a href="https://github.com/FelixKratz/SketchyBar/discussions/12?sort=top">Plugins</a>
+  <a href="#features">Features</a> ·
+  <a href="#download">Download</a> ·
+  <a href="#installation">Installation</a> ·
+  <a href="#configuration">Configuration</a> ·
+  <a href="#build-from-source">Build from source</a>
 </p>
 
-<p align="center">
-<a href="https://opensource.org/licenses/"><img src="https://img.shields.io/badge/License-GPL%20v3-blue.svg"></a>
-<a href="https://github.com/FelixKratz/SketchyBar/releases"><img src="https://img.shields.io/github/v/release/FelixKratz/SketchyBar.svg?style=flat&color=orange" /></a>
-<a href="https://github.com/FelixKratz/SketchyBar/releases"><img src="https://img.shields.io/github/commits-since/FelixKratz/SketchyBar/latest.svg?color=orange"></a>
-<a href="https://en.wikipedia.org/wiki/Free_and_open-source_software"><img src="https://img.shields.io/badge/FOSS-100%25-green.svg?style=flat"></a>
-</p>
+> [!NOTE]
+> This is the **wiggly-sheets fork** of [FelixKratz/SketchyBar](https://github.com/FelixKratz/SketchyBar). It tracks upstream releases and adds a few things this fork needs: ring items, item badges, SF Symbols, image rotation, typographical width, popup grids, better menu-bar item handling, and lower CPU use. It installs from the [wiggly-sheets tap](https://github.com/wiggly-sheets/homebrew-tap) as `sketchybar-fork`, because the name `sketchybar` belongs to the upstream formula.
 
-<p align="center">
-This bar project aims to create a highly flexible, customizable, fast and powerful status bar replacement for people that like playing with
-shell scripts.
-</p>
+![SketchyBar bar with items](images/example.png)
 
-![](images/example.png)
-<p align="center">
-<a href="https://github.com/FelixKratz/SketchyBar/discussions/47?sort=top">More Setups</a>
-</p>
-
-
+SketchyBar replaces the macOS menu bar with a bar you define yourself. You write a shell script that adds items and sets their properties, and the bar renders them in the space the system menu bar would use. Items can show text, icons, graphs, sliders, rings and popups. Everything can change at runtime, so the bar reacts to volume, battery, spaces, music, and anything else you can script.
 
 ## Features
-* Full *configurability* at any time
-* Dynamic *animation* system
-* Powerful *scripting* and *event* system
-* Optimized to be *fast* and *efficient*
-* Interactive *mouse* support
-* Support for displaying macOS menu bar apps (*aliases*)
-* Can draw arbitrary *graphs*
-* On-demand *popup* menus
 
-The main design principle of this project is that *all* elements of the bar can
-be added, removed and freely changed at any point in time. Thus, the
-configuration of the bar is not *static*, rather it is possible to adapt the
-appearance of the bar completely dynamically with the help of a powerful
-event-driven scripting system at any point in time using the highly
-configurable basic building blocks SketchyBar offers.
+### Items and layout
 
-## Getting Started
-Refer to the installation guide in the [documentation](https://felixkratz.github.io/SketchyBar/setup) to get the program set up.
-Once this is sorted you can start to become familiar with the syntax of sketchybar by going through the default [*sketchybarrc*](https://github.com/FelixKratz/SketchyBar/blob/master/sketchybarrc) file and the default [*plugin scripts*](https://github.com/FelixKratz/SketchyBar/blob/master/plugins),
-which are located in `~/.config/sketchybar/` and look like this:
+- Text, icon, graph, slider and progress bar items, plus a **ring** item for circular gauges.
+- Badges on any item, and on rings, with their own font, colour, background and anchor.
+- Popups in a grid, so horizontal popups line up instead of drifting with their content.
+- Everything is set from a script. Run `sketchybar --reload` to apply changes without restarting.
 
-![](images/default.png)
+### Icons and typography
 
-All commands and options are explained in detail in the relevant sections
-of the configuration [documentation](https://felixkratz.github.io/SketchyBar/config/bar). You can try the commands directly from
-the commandline to see which affect they have and how they alter the bar. Once you have become familiar with the syntax you can
-look for a config to start from [here](https://github.com/FelixKratz/SketchyBar/discussions/47?sort=top) or start from scratch and customize
-everything to your liking.
+- **SF Symbols** by name, with variable-value rendering for symbols that support it.
+- Image rotation, for icons that should follow a value such as a wind direction.
+- **Typographical width** for fonts, so a font can use its own advance widths instead of nominal ones.
+- Direct OpenType loading, which fixes spacing on fonts that macOS lays out poorly.
 
-You might also enjoy looking at the [Tips & Tricks](https://felixkratz.github.io/SketchyBar/config/tricks) section
-for some further tips on your journey. If you are searching for functional items you might want to check the
-[plugins](https://github.com/FelixKratz/SketchyBar/discussions/12?sort=top) section if someone has already created what you are looking for.
+### Menu bar items
 
-Should you encounter things not working as you expect them to, please *do not* hesitate to open an [issue](https://github.com/FelixKratz/SketchyBar/issues), as
-this is either a bug or a documentation problem and relevant in any case.
+- Alias items that show another application's menu bar items in the bar.
+- Source process tracking, so an item knows which application it came from.
+- Correct source application resolution on macOS Tahoe (26.x).
 
-## Documentation
-For the full documentation of all commands and properties please refer to the [website](https://felixkratz.github.io/SketchyBar/config/bar).
+### Reliability and performance
 
-If questions remain, feel free to consult the [Q&A](https://github.com/FelixKratz/SketchyBar/discussions/categories/q-a) section.
+- Item windows are created the first time an item is drawn, not when it is defined. A bar with many items and displays no longer allocates a window and an IOSurface for each one up front.
+- The active display is polled at most every 100 ms instead of on every event, which removes a WindowServer round trip from the animation and scroll paths.
+- Mach messages time out instead of piling up when a client stops reading.
+- Menu item queries release their window list, and scaled application icons sample at high quality.
 
-## Supporting
-*You* can support this project is many ways:
-- By *creating* issues and pull-requests if you encounter problems
-- By *sharing* your [plugins](https://github.com/FelixKratz/SketchyBar/discussions/12) and [setups](https://github.com/FelixKratz/SketchyBar/discussions/47)
-- By *starring* the project on GitHub
-- If this project has value to you, consider quantifying it and *donating* to a charity of your choice. If you want to let me know about your donation, you
-can contact me via [email](mailto:felix.kratz@tu-dortmund.de?Subject=Donation).
-- If you want to support me directly, you can do so via [ko-fi](https://ko-fi.com/felixkratz)
+## Download
 
-## Credits
-This project was forked from *[spacebar](https://github.com/cmacrae/spacebar)* and completely reimagined and rewritten. <br>
-The original idea is based on the status bar that was included in *[yabai](https://github.com/koekeishiya/yabai)* before getting removed.
+Builds for Apple silicon and Intel ship as gzipped binaries on the [releases page](https://github.com/wiggly-sheets/SketchyBar/releases):
 
+| File | Platform |
+| --- | --- |
+| `sketchybar-<version>-arm64-macos.gz` | Apple silicon |
+| `sketchybar-<version>-x86_64-macos.gz` | Intel |
+| `checksums.txt` | SHA-256 checksums for both |
 
-## Related Projects
-- [SbarLua](https://github.com/FelixKratz/SbarLua): A Lua API for SketchyBar
-- [sketchybar-app-font](https://github.com/kvndrsslr/sketchybar-app-font): A symbol font for SketchyBar
-- [SketchyBarHelper](https://github.com/FelixKratz/SketchyBarHelper): A header for C/C++ to directly communicate with SketchyBar
+The binary is ad-hoc signed, which is all SketchyBar needs. Check the download against `checksums.txt` before you run it:
 
-## Some animation examples
+```sh
+shasum -a 256 -c checksums.txt
+```
 
-https://user-images.githubusercontent.com/22680421/211198711-45318f04-e96f-4aa1-a0ba-c7f30f050902.mp4
+## Installation
 
+### Homebrew
 
+```sh
+brew tap wiggly-sheets/homebrew-tap
+brew trust wiggly-sheets/homebrew-tap
+brew install sketchybar-fork
+```
+
+> [!IMPORTANT]
+> The formula is named `sketchybar-fork`. It conflicts with the upstream `sketchybar` formula, so uninstall that one first if you have it:
+>
+> ```sh
+> brew uninstall --formula sketchybar
+> ```
+
+### Manual
+
+1. Download the file for your Mac from the [releases page](https://github.com/wiggly-sheets/SketchyBar/releases).
+2. Decompress it:
+
+   ```sh
+   gunzip -N sketchybar-<version>-arm64-macos.gz
+   ```
+
+3. Install it somewhere on your `PATH`:
+
+   ```sh
+   install -m 0555 sketchybar /usr/local/bin/sketchybar
+   ```
+
+4. Confirm the version:
+
+   ```sh
+   sketchybar --version
+   ```
+
+The output looks like `sketchybar-v2.25.0`.
+
+## Updating
+
+With Homebrew:
+
+```sh
+brew update
+brew upgrade sketchybar-fork
+```
+
+With a manual install, download the new file and repeat the install steps. The tap follows the latest release, so `brew upgrade` is enough after a new tag.
+
+## Configuration
+
+SketchyBar reads `sketchybarrc` on start. A minimal bar:
+
+```sh
+#!/usr/bin/env sh
+
+sketchybar --bar position=top height=30 color=0x33000000
+
+sketchybar --add item clock left \
+           --set clock icon=sf.clock label="$(date +%H:%M)" \
+           --subscribe clock routine system_woke
+```
+
+Reload it after an edit:
+
+```sh
+sketchybar --reload
+```
+
+Add an item that is not part of upstream:
+
+```sh
+sketchybar --add item cpu right \
+           --set cpu type=ring ring.value=0.35 ring.line_width=4 \
+                 ring.color=0xffff9f0a ring.track_color=0x33ffffff \
+                 ring.width=20 ring.height=20 \
+           --subscribe cpu system_stats
+```
+
+### Ring options
+
+| Option | Description |
+| --- | --- |
+| `ring.value` | Fill amount, `0` to `1`. |
+| `ring.percentage` | Fill amount in percent, `0` to `100`. |
+| `ring.color`, `ring.track_color` | Fill and track colours, with the usual colour sub-properties. |
+| `ring.line_width` | Stroke width in points. |
+| `ring.width`, `ring.height` | Ring size. |
+| `ring.start_angle` | Where the ring starts, in degrees. |
+| `ring.clockwise` | Direction of the fill. |
+| `ring.cap` | `round`, `butt` or `square`. |
+| `ring.marker`, `ring.marker.position` | Icon at the end of the arc, or at `start` or `center`. |
+| `ring.marker.<text option>` | Font, colour and the other text options, applied to the marker. |
+| `ring.badge`, `ring.badge.<option>` | Badge on the ring, with the full badge sub-domain. |
+
+### Badge options
+
+| Option | Description |
+| --- | --- |
+| `badge` | Badge value, or `badge.value`. |
+| `badge.string` | Text shown in the badge. |
+| `badge.drawing` | Show or hide the badge without clearing its value. |
+| `badge.font`, `badge.color` | Badge text style. |
+| `badge.x_offset`, `badge.y_offset` | Placement relative to the anchor. |
+| `badge.width` | Fixed width, or `dynamic`. |
+| `badge.align` | Text alignment inside the badge. |
+| `badge.anchor` | One of `top_left`, `top_center`, `top_right`, `center_left`, `center`, `center_right`, `bottom_left`, `bottom_center`, `bottom_right`. |
+| `badge.background.<option>` | Background colour, corner radius, border and padding. |
+| `badge.text.x_offset`, `badge.text.y_offset` | Nudge the text inside the badge. |
+
+### Icons
+
+| Option | Description |
+| --- | --- |
+| `icon=sf.<name>` | Use an SF Symbol by name, for example `icon=sf.wifi`. |
+| `icon.percentage` | Variable value for symbols that support it, `0` to `1` or `0` to `100`. |
+| `icon.symbol_color` | Tint colour for the symbol. |
+| `icon.symbol_mode` | `automatic`, `color` or `draw`. |
+| `icon.rotation` | Rotation in degrees, animatable. |
+| `icon.font.typographical_width` | Use the font's typographical advance widths. |
+
+Variable rendering needs macOS 13 or later. On older systems the symbol draws at its default weight.
+
+The full configuration reference lives in the [upstream documentation](https://felixkratz.github.io/SketchyBar/config/bar). Everything documented there works here; this fork only adds options.
+
+## Build from source
+
+You need the Xcode command line tools and macOS 11 or later:
+
+```sh
+xcode-select --install
+```
+
+Clone the fork and build:
+
+```sh
+git clone https://github.com/wiggly-sheets/SketchyBar.git
+cd SketchyBar
+make
+```
+
+`make` builds both architectures and combines them with `lipo` into `bin/sketchybar`. To install that binary:
+
+```sh
+make install
+```
+
+It goes to `~/.local/bin` by default. Override the directory with `make install INSTALL_DIR=/usr/local/bin`.
+
+Run the tests:
+
+```sh
+make test        # changelog shape and the unit tests
+make test-asan   # the same tests under ASan and UBSan
+```
+
+### Cut a release
+
+The makefile carries the release steps:
+
+```sh
+make release VERSION=2.25.0
+```
+
+That bumps `CHANGELOG.md`, stamps the version into `src/sketchybar.c`, runs the tests, builds both assets into `release/`, checks the checksums, commits, and creates the tag. It never pushes. Pushing the branch and the tag starts the release workflow, which publishes the assets and a checksum block in the release notes.
+
+To inspect the parts on their own:
+
+```sh
+make release-artifacts VERSION=2.25.0
+make verify VERSION=2.25.0
+make release-notes VERSION=2.25.0
+```
+
+## Requirements
+
+- macOS 11 or later. Variable SF Symbol rendering needs macOS 13 or later.
+- The Xcode command line tools only if you build from source.
+- No configuration is required to start. Without a `sketchybarrc` the bar starts with its defaults.
+
+## Privacy
+
+SketchyBar makes no network requests. It reads the state the system already gives an application, such as the focused window, the active spaces, audio volume, battery state and media metadata. Your configuration stays on your Mac.
+
+The fork uses the same private frameworks as upstream, including SkyLight, DisplayServices and MediaRemote, to position windows and read system state. These are not public APIs, which is why the binary is ad-hoc signed and cannot ship through the App Store.
+
+## Security
+
+- Release binaries are built by GitHub Actions from a tagged commit on the default branch.
+- Every release publishes SHA-256 checksums. Verify them before installing.
+- The binary is ad-hoc signed and needs no special permissions beyond what macOS asks for when you start it.
+
+Report a security issue privately through the [security advisory page](https://github.com/wiggly-sheets/SketchyBar/security/advisories/new) instead of a public issue.
+
+## License
+
+SketchyBar is released under the [GNU General Public License v3.0](LICENSE.md). The fork keeps the upstream licence, and the original copyright belongs to Felix Kratz and the other SketchyBar contributors.
+
+## Support
+
+- [Issues](https://github.com/wiggly-sheets/SketchyBar/issues) for bugs in this fork
+- [Discussions](https://github.com/FelixKratz/SketchyBar/discussions) for usage questions
+- [Upstream documentation](https://felixkratz.github.io/SketchyBar) for the configuration reference
+
+<p align="center">
+  <sub>Fork maintained by <a href="https://github.com/wiggly-sheets">wiggly-sheets</a>. Upstream by <a href="https://github.com/FelixKratz">Felix Kratz</a>.</sub>
+</p>
