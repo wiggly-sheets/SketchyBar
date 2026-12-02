@@ -23,3 +23,20 @@ int display_nsscreen_top_inset(uint32_t did) {
 
   return -1;
 }
+
+int display_nsscreen_bottom_inset(uint32_t did) {
+  @autoreleasepool {
+    for (NSScreen* screen in [NSScreen screens]) {
+      NSNumber* screen_number = screen.deviceDescription[@"NSScreenNumber"];
+      if (!screen_number || screen_number.unsignedIntValue != did) continue;
+
+      // visibleFrame leaves out whatever the Dock reserves, so a positive
+      // bottom inset means the Dock sits at the bottom of this display.
+      CGFloat bottom_inset = screen.visibleFrame.origin.y - screen.frame.origin.y;
+      if (bottom_inset < 0) bottom_inset = 0;
+      return (int)(bottom_inset + 0.5);
+    }
+  }
+
+  return -1;
+}

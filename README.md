@@ -190,9 +190,10 @@ edge is moved back inside the display.
 the content horizontally and `y_offset` vertically. On a side bar that means
 `y_offset` moves it along the stack.
 
-A bottom bar keeps the horizontal layout, and its popups and tooltips open
-upward instead of over the bar. An invalid position is rejected with an error
-instead of silently applying the top layout.
+A bottom bar keeps the horizontal layout, its popups and tooltips open upward
+instead of over the bar, and it clears the Dock unless `topmost` is on for that
+display. An invalid position is rejected with an error instead of silently
+applying the top layout.
 
 On a side bar the items are upright by default, so a label has to fit inside
 the thickness. `label_rotation` turns every item by the given number of degrees

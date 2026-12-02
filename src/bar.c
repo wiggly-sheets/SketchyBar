@@ -8,6 +8,7 @@
 #include <math.h>
 
 extern int workspace_display_notch_height(uint32_t did);
+extern int display_nsscreen_bottom_inset(uint32_t did);
 
 bool bar_draws_item(struct bar* bar, struct bar_item* bar_item) {
     if (!bar_item->drawing || !bar->shown || bar->hidden) return false;
@@ -601,13 +602,21 @@ static CGRect bar_get_frame(struct bar *bar) {
     bounds.size.width -= 2*g_bar_manager.margin;
     CGPoint origin = bounds.origin;
     origin.x += g_bar_manager.margin;
-    origin.y += g_bar_manager.background.y_offset + notch_offset;
-
+    // The notch is at the top, so it only shifts the bar that lives there.
+    if (g_bar_manager.position == POSITION_TOP) origin.y += notch_offset;
 
     if (g_bar_manager.position == POSITION_BOTTOM) {
+      // The Dock reserves space at the bottom of the display, and a bar there
+      // would otherwise sit underneath it.
+      int dock_offset = 0;
+      if (!display_selection_matches(&g_bar_manager.topmost, bar)) {
+        int dock_inset = display_nsscreen_bottom_inset(bar->did);
+        if (dock_inset > 0) dock_offset = dock_inset;
+      }
+
       origin.y = CGRectGetMaxY(bounds)
                  - g_bar_manager.background.bounds.size.height
-                 - 2*(g_bar_manager.background.y_offset) - notch_offset;
+                 - 2*(g_bar_manager.background.y_offset) - dock_offset;
     } else if (display_menu_bar_visible()
                && !display_selection_matches(&g_bar_manager.topmost, bar)) {
       CGRect menu = display_menu_bar_rect(bar->did);
@@ -615,7 +624,7 @@ static CGRect bar_get_frame(struct bar *bar) {
     }
 
 
-    if (notch_display_height > 0) {
+    if (notch_display_height > 0 && g_bar_manager.position == POSITION_TOP) {
       return (CGRect) {{origin.x, origin.y},
                         {bounds.size.width,
                         g_bar_manager.notch_display_height}};

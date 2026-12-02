@@ -54,8 +54,16 @@ int main(void) {
   expect(rotated_along != upright_along || length == height,
          "rotation changes how much stack the item takes");
 
-  printf("length=%lld height=%lld %s side-rotation\n",
+  // The bar draws into a bitmap context, which is y up, so a positive rotation
+  // turns a label that reads left to right into one that reads bottom to top.
+  CGAffineTransform turn = CGAffineTransformMakeRotation(90 * M_PI / 180.);
+  CGPoint right = CGPointApplyAffineTransform(CGPointMake(1, 0), turn);
+  expect(fabs(right.x) < 1e-9 && right.y > 0.9,
+         "a positive rotation turns right into up");
+
+  printf("length=%lld height=%lld direction=%s %s side-rotation\n",
          (long long)length, (long long)height,
+         right.y > 0.9 ? "up" : "down",
          failures ? "FAIL" : "PASS");
   return failures ? 1 : 0;
 }

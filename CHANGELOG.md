@@ -6,6 +6,13 @@ All notable changes to this fork are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- A rotated side-bar item is measured by its rotated size when a `center`,
+  `center_left` or `center_right` item is placed.
+- A bottom bar clears the Dock instead of sitting underneath it.
+- The notch height and the notch offset apply only to a top bar.
+
 ## [2.31.0] - 2026-12-02
 
 ### Added

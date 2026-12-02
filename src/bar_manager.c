@@ -587,15 +587,30 @@ uint32_t bar_manager_length_for_bar_side(struct bar_manager* bar_manager, struct
     if (bar_item->position == side
         && bar_item->type != BAR_COMPONENT_GROUP
         && bar_draws_item(bar, bar_item)        ) {
-      int item_length = (bar_manager->position == POSITION_LEFT
-                         || bar_manager->position == POSITION_RIGHT)
-                        ? bar_item_get_height(bar_item)
-                        : bar_item_get_length(bar_item, false);
+      bool vertical = bar_manager->position == POSITION_LEFT
+                      || bar_manager->position == POSITION_RIGHT;
 
-      total_length += item_length + (bar_item->has_const_width
-                                     ? 0
-                                     : bar_item->background.padding_left
-                                       + bar_item->background.padding_right);
+      int item_length = 0;
+      if (vertical) {
+        int64_t along = 0;
+        int64_t cross = 0;
+        bar_item_side_extents(bar_item,
+                              bar_manager->label_rotation != 0,
+                              &along,
+                              &cross);
+        item_length = (int)along;
+      } else {
+        item_length = bar_item_get_length(bar_item, false);
+      }
+
+      // On a side bar the width is the cross-axis size, so it never stands in
+      // for stack space and the paddings always apply.
+      int padding = (!vertical && bar_item->has_const_width)
+                    ? 0
+                    : bar_item->background.padding_left
+                      + bar_item->background.padding_right;
+
+      total_length += item_length + padding;
     }
   }
   return total_length;
