@@ -6,6 +6,26 @@ All notable changes to this fork are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Hover tooltips: the item property `tooltip` shows a small window with the text while the pointer rests on the item.
+- A `battery_change` event that reports the power source, the charge level and the charge direction when the battery state changes.
+- `topmost=menu`, to draw the bar at the main menu level.
+- `VOLUME` and `MUTED` environment variables for the volume change event.
+
+### Changed
+
+- Unchanged bars are kept across display changes instead of being rebuilt, and display reconfiguration is reconciled off the CoreGraphics callback.
+- Popups stay on the display of the hovered item.
+- Global mouse entered and exited events resolve from item windows, and the gap between a host item and its popup counts as part of the popup.
+
+### Fixed
+
+- The bar restacks after a click on its background.
+- Clicks reach the bar while the menu bar is auto-hidden on macOS 27.
+- Menu bar items are read from the MenuBarAgent accessibility tree on macOS 27, and clicks on them are forwarded through the accessibility API.
+- The animation display link and the bar refresh skip work while no display is active, so moving a window between a sleeping and a live display no longer runs against a torn-down display configuration.
+
 ## [2.25.0] - 2026-12-02
 
 ### Added

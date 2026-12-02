@@ -35,6 +35,7 @@ SketchyBar replaces the macOS menu bar with a bar you define yourself. You write
 - Text, icon, graph, slider and progress bar items, plus a **ring** item for circular gauges.
 - Badges on any item, and on rings, with their own font, colour, background and anchor.
 - Popups in a grid, so horizontal popups line up instead of drifting with their content.
+- Hover **tooltips**: set `tooltip="text"` on an item and a small window shows it while the pointer rests on the item.
 - Everything is set from a script. Run `sketchybar --reload` to apply changes without restarting.
 
 ### Icons and typography
@@ -49,11 +50,14 @@ SketchyBar replaces the macOS menu bar with a bar you define yourself. You write
 - Alias items that show another application's menu bar items in the bar.
 - Source process tracking, so an item knows which application it came from.
 - Correct source application resolution on macOS Tahoe (26.x).
+- On macOS 27, items are read from the MenuBarAgent accessibility tree, because status items no longer have windows of their own. Clicks are forwarded through the accessibility API, so SketchyBar needs Accessibility permission.
 
 ### Reliability and performance
 
 - Item windows are created the first time an item is drawn, not when it is defined. A bar with many items and displays no longer allocates a window and an IOSurface for each one up front.
 - The active display is polled at most every 100 ms instead of on every event, which removes a WindowServer round trip from the animation and scroll paths.
+- Bars survive display changes: unchanged bars are kept instead of rebuilt, popups stay on the display of the hovered item, and display reconfiguration is handled off the CoreGraphics callback.
+- Mouse entered and exited events resolve from item windows, so `mouse.entered.global` and `mouse.exited.global` fire on the way in and out of a bar.
 - Mach messages time out instead of piling up when a client stops reading.
 - Menu item queries release their window list, and scaled application icons sample at high quality.
 
