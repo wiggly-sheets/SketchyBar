@@ -337,7 +337,9 @@ The makefile carries the release steps:
 make release VERSION=2.25.0
 ```
 
-That bumps `CHANGELOG.md`, stamps the version into `src/sketchybar.c`, runs the tests, builds both assets into `release/`, checks the checksums, commits, and creates the tag. It never pushes. Pushing the branch and the tag starts the release workflow, which publishes the assets and a checksum block in the release notes.
+That bumps `CHANGELOG.md`, stamps the version into `src/sketchybar.c`, runs the tests, builds both assets into `release/`, checks the checksums, commits, and creates the tag. It never pushes. Pushing the branch and the tag starts the release workflow. It publishes the assets, writes the release notes from the version's `CHANGELOG.md` section, and attaches the changelog and a checksum block to the release.
+
+A release cannot be cut without a changelog entry: `make release` refuses to tag while the `Unreleased` section is empty.
 
 To inspect the parts on their own:
 

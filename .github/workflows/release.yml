@@ -54,6 +54,7 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           ./scripts/changelog.sh notes "$VERSION" > notes.md
+          printf '\nThe whole history is in [CHANGELOG.md](CHANGELOG.md), attached to this release.\n' >> notes.md
           printf '\n## Checksums\n\n```\n' >> notes.md
           cat release/checksums.txt >> notes.md
           printf '```\n' >> notes.md
@@ -69,4 +70,5 @@ jobs:
             release/sketchybar-${{ steps.version.outputs.version }}-arm64-macos.gz
             release/sketchybar-${{ steps.version.outputs.version }}-x86_64-macos.gz
             release/checksums.txt
+            CHANGELOG.md
           fail_on_unmatched_files: true
