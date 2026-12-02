@@ -639,7 +639,7 @@ struct bar_item* bar_manager_get_item_by_point(struct bar_manager* bar_manager, 
     if (!bar_item->drawing) continue;
 
     for (int adid = 1; adid <= bar_item->num_windows; adid++) {
-      struct window* window = bar_item_get_window(bar_item, adid);
+      struct window* window = bar_item_peek_window(bar_item, adid);
       if (!window) continue;
 
       CGRect frame = window->frame;
@@ -659,7 +659,7 @@ struct bar_item* bar_manager_get_item_by_wid(struct bar_manager* bar_manager, ui
     if (!bar_item->drawing) continue;
 
     for (int adid = 1; adid <= bar_item->num_windows; adid++) {
-      struct window* window = bar_item_get_window(bar_item, adid);
+      struct window* window = bar_item_peek_window(bar_item, adid);
       if (!window) continue;
 
       if (window->id == wid) {
@@ -994,7 +994,17 @@ void bar_manager_handle_space_change(struct bar_manager* bar_manager, bool force
   env_vars_destroy(&env_vars);
 }
 
+#define ACTIVE_DISPLAY_POLL_INTERVAL_NS (100 * 1000 * 1000)
+
 void bar_manager_poll_active_display(struct bar_manager* bar_manager) {
+  // Resolving the active display is a window server round trip. Animation and
+  // scroll events arrive many times per second, so poll at a fixed interval
+  // and let the next event pick up the change.
+  static uint64_t last_poll = 0;
+  uint64_t now = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW_APPROX);
+  if (last_poll + ACTIVE_DISPLAY_POLL_INTERVAL_NS > now) return;
+  last_poll = now;
+
   uint32_t aadid = display_active_display_adid();
   if (aadid != bar_manager->active_adid) {
     bar_manager_handle_display_change(bar_manager);
