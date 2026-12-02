@@ -33,7 +33,7 @@
 #define MINOR 31
 #endif
 #ifndef PATCH
-#define PATCH 0
+#define PATCH 1
 #endif
 
 #if __MAC_OS_X_VERSION_MAX_ALLOWED >= 140000

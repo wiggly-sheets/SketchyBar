@@ -6,6 +6,8 @@ All notable changes to this fork are recorded here. The format follows
 
 ## [Unreleased]
 
+## [2.31.1] - 2026-12-02
+
 ### Fixed
 
 - A rotated side-bar item is measured by its rotated size when a `center`,
