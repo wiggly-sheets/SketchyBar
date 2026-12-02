@@ -16,6 +16,7 @@ BIN ?= bin
 CFLAGS ?= -std=c99 -Wall -g -O0 -fvisibility=hidden -fno-common \
           -target arm64-apple-macos11 -I$(SRC)
 LIBS = -framework Carbon \
+       -framework ApplicationServices \
        -framework AppKit \
        -framework QuartzCore \
        -framework CoreAudio \
@@ -32,7 +33,7 @@ _OBJ = alias.o background.o bar_item.o custom_events.o event.o graph.o \
        window.o bar_manager.o display.o display_nsscreen.om group.o mach.o \
        popup.o animation.o workspace.om volume.o slider.o power.o wifi.om \
        media.om hotload.o app_windows.o layer.om surface.o context.o \
-       ring.o symbol.om source_pid.om tooltip.o
+       menubar_agent.om ring.o symbol.om source_pid.om tooltip.o
 OBJ = $(patsubst %, $(ODIR)/%, $(_OBJ))
 
 .PHONY: test test-asan clean
