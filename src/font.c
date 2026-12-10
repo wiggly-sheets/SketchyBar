@@ -201,6 +201,21 @@ bool font_set_typographical_width(struct font* font, bool typographical_width) {
   return true;
 }
 
+void font_copy(struct font* dst, struct font* src) {
+  font_set_family(dst, string_copy(src->family), true);
+  font_set_style(dst, string_copy(src->style), true);
+  font_set_size(dst, src->size);
+  font_set_typographical_width(dst, src->typographical_width);
+  if (dst->features) {
+    free(dst->features);
+    dst->features = NULL;
+  }
+  if (src->features) {
+    dst->features = string_copy(src->features);
+    dst->font_changed = true;
+  }
+}
+
 bool font_set_features(struct font* font, char* features) {
   if (!features) return false;
   if (font->features && string_equals(font->features, features)) {

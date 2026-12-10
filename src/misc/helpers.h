@@ -156,6 +156,47 @@ static inline struct key_value_pair get_key_value_pair(char *token, char split) 
   return key_value_pair;
 }
 
+// Returns a malloc'd copy of indent with one tab appended, matching the
+// deeper_indent copies that used to be open-coded at serialize sites.
+// Caller frees the result.
+static inline char* indent_deeper(const char* indent) {
+  if (!indent) indent = "";
+  char* result = malloc(strlen(indent) + 2);
+  if (!result) return NULL;
+  strcpy(result, indent);
+  strcat(result, "\t");
+  return result;
+}
+
+struct subdomain_entry {
+  const char* name;
+  bool (*handler)(FILE* rsp, const char* property, char* message, void* context);
+  void* context;
+};
+
+// Splits property at the first '.', finds the entry whose name matches the
+// key, and calls its handler with the remainder (everything after the dot,
+// or "" when there is no dot). Returns the handler's result, or false if no
+// entry matches. Does not modify property.
+static inline bool dispatch_subdomain(FILE* rsp,
+                                      const char* property,
+                                      char* message,
+                                      const struct subdomain_entry* table,
+                                      size_t count) {
+  if (!property || !table) return false;
+  const char* dot = strchr(property, '.');
+  size_t key_length = dot ? (size_t)(dot - property) : strlen(property);
+  const char* remainder = dot ? dot + 1 : "";
+  for (size_t i = 0; i < count; i++) {
+    if (!table[i].name || !table[i].handler) continue;
+    if (strlen(table[i].name) == key_length
+        && strncmp(table[i].name, property, key_length) == 0) {
+      return table[i].handler(rsp, remainder, message, table[i].context);
+    }
+  }
+  return false;
+}
+
 static inline void pack_key_value_pair(char* cursor, struct key_value_pair* key_value_pair) {
   uint32_t key_len = strlen(key_value_pair->key);
   uint32_t val_len = key_value_pair->value ? strlen(key_value_pair->value) : 0;
@@ -312,11 +353,18 @@ static inline uint32_t get_set_bit_position(uint32_t mask) {
   return pos;
 }
 
+static inline CGFloat clamp_corner_radius(CGFloat radius, CGSize size) {
+  CGFloat clamped = min(radius, min(size.width, size.height) / 2.f);
+  if (clamped < 0) clamped = 0;
+  // Truncate to uint32 for parity with HEAD, whose uint32_t corner_radius
+  // assignment truncated the size/2 clamp (fractional .5 was dropped).
+  return (CGFloat)(uint32_t)clamped;
+}
+
 static inline void clip_rect(CGContextRef context, CGRect region, float clip, uint32_t corner_radius) {
   CGMutablePathRef path = CGPathCreateMutable();
-  if (corner_radius > region.size.height / 2.f || corner_radius > region.size.width / 2.f)
-    corner_radius = region.size.height > region.size.width ? region.size.width / 2.f : region.size.height / 2.f;
-  CGPathAddRoundedRect(path, NULL, region, corner_radius, corner_radius);
+  CGFloat corner = clamp_corner_radius(corner_radius, region.size);
+  CGPathAddRoundedRect(path, NULL, region, corner, corner);
   CGContextSetBlendMode(context, kCGBlendModeDestinationOut);
   CGContextSetRGBFillColor(context, 0.f, 0.f, 0.f, clip);
   CGContextAddPath(context, path);
@@ -400,15 +448,6 @@ static inline char *string_copy(char *s) {
   return result;
 }
 
-static inline char* read_file(char* path) {
-  int fd = open(path, O_RDONLY);
-  int len = lseek(fd, 0, SEEK_END);
-  char* file = mmap(0, len, PROT_READ, MAP_PRIVATE, fd, 0);
-  close(fd);
-  free(path);
-  return string_copy(file);
-}
-
 static inline char* resolve_path(char* path) {
   if (!path) return NULL;
 
@@ -458,7 +497,9 @@ static inline bool sync_exec(char *command, struct env_vars *env_vars) {
   }
 
   char *exec[] = { "/usr/bin/env", "sh", "-c", command, NULL};
-  return execvp(exec[0], exec);
+  // execvp returns -1 on failure (and never returns on success); -1 would
+  // convert to bool true, so compare explicitly.
+  return execvp(exec[0], exec) == 0;
 }
 
 #pragma clang diagnostic push
@@ -469,7 +510,11 @@ static inline bool fork_exec(char *command, struct env_vars* env_vars) {
   if (pid !=  0) return true;
 
   alarm(FORK_TIMEOUT);
-  exit(sync_exec(command, env_vars));
+  // sync_exec only returns when execvp fails (success replaces the
+  // process image), so reaching here is an exec failure: exit nonzero
+  // instead of reporting sync_exec's false as exit status 0.
+  sync_exec(command, env_vars);
+  _exit(1);
 }
 #pragma clang diagnostic pop
 

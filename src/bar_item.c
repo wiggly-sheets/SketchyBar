@@ -1,3 +1,4 @@
+#include <assert.h>
 #include "bar_item.h"
 #include "bar_manager.h"
 #include "event.h"
@@ -25,8 +26,8 @@ void bar_item_init(struct bar_item* bar_item, struct bar_item* default_item) {
   bar_item->counter = 0;
   bar_item->type = BAR_ITEM;
   bar_item->update_frequency = 0;
-  bar_item->position = POSITION_LEFT;
-  bar_item->align = POSITION_LEFT;
+  bar_item->position = SLOT_LEFT;
+  bar_item->align = SLOT_LEFT;
   bar_item->associated_to_active_display = false;
   bar_item->associated_display = 0;
   bar_item->associated_space = 0;
@@ -102,12 +103,18 @@ bool bar_item_is_shown(struct bar_item* bar_item) {
   else return false;
 }
 
+// adid is the 1-based arrangement index (callers pass bar->adid; the
+// display-selector convention caps arrangement indices at 29), so the
+// adid - 1 shift stays in range for every real bar. Guard anyway: adid 0
+// would underflow the shift and adid > 31 would shift a uint32_t by >= 31.
 void bar_item_append_associated_bar(struct bar_item* bar_item, uint32_t adid) {
-  bar_item->associated_bar |= (1 << (adid - 1));
+  if (adid < 1 || adid > 31) return;
+  bar_item->associated_bar |= (1u << (adid - 1));
 }
 
 void bar_item_remove_associated_bar(struct bar_item* bar_item, uint32_t adid) {
-  bar_item->associated_bar &= ~(1 << (adid - 1)); 
+  if (adid < 1 || adid > 31) return;
+  bar_item->associated_bar &= ~(1u << (adid - 1));
 }
 
 void bar_item_reset_associated_bar(struct bar_item* bar_item) {
@@ -340,34 +347,37 @@ static bool bar_item_set_drawing(struct bar_item* bar_item, bool state) {
   return true;
 }
 
+// resolve_path may return NULL (allocation failure) and takes ownership of
+// the input: resolve first and only then replace the old pointer, so a
+// failure keeps the previous script instead of leaving a dangling one.
 static void bar_item_set_script(struct bar_item* bar_item, char* script) {
   if (!script) return;
 
-  if (bar_item->script && strcmp(bar_item->script, script) == 0) {
-    free(script);
+  char* path = resolve_path(script);
+  if (!path) return;
+
+  if (bar_item->script && strcmp(bar_item->script, path) == 0) {
+    free(path);
     return;
   }
 
-  if (script != bar_item->script && bar_item->script)
-    free(bar_item->script);
-
-  char* path = resolve_path(script);
-  if (path) bar_item->script = path;
+  if (bar_item->script) free(bar_item->script);
+  bar_item->script = path;
 }
 
 static void bar_item_set_click_script(struct bar_item* bar_item, char* script) {
   if (!script) return;
 
-  if (bar_item->click_script && strcmp(bar_item->click_script, script) == 0) {
-    free(script);
+  char* path = resolve_path(script);
+  if (!path) return;
+
+  if (bar_item->click_script && strcmp(bar_item->click_script, path) == 0) {
+    free(path);
     return;
   }
 
-  if (script != bar_item->click_script && bar_item->click_script)
-    free(bar_item->click_script);
-
-  char* path = resolve_path(script);
-  if (path) bar_item->click_script = path;
+  if (bar_item->click_script) free(bar_item->click_script);
+  bar_item->click_script = path;
 }
 
 static bool bar_item_set_tooltip(struct bar_item* bar_item, char* tooltip) {
@@ -503,17 +513,17 @@ bool bar_item_set_position(struct bar_item* bar_item, char* position) {
   if (!position || strlen(position) == 0) return false;
 
   switch (position[0]) {
-    case POSITION_LEFT:
+    case SLOT_LEFT:
       break;
-    case POSITION_CENTER_LEFT:
+    case SLOT_CENTER_LEFT:
       break;
-    case POSITION_CENTER:
+    case SLOT_CENTER:
       break;
-    case POSITION_CENTER_RIGHT:
+    case SLOT_CENTER_RIGHT:
       break;
-    case POSITION_RIGHT:
+    case SLOT_RIGHT:
       break;
-    case POSITION_POPUP:
+    case SLOT_POPUP:
       break;
     default:
       return false;
@@ -524,7 +534,7 @@ bool bar_item_set_position(struct bar_item* bar_item, char* position) {
   }
 
   bar_item->position = position[0];
-  if (position[0] != POSITION_POPUP)
+  if (position[0] != SLOT_POPUP)
     bar_item->align = position[0];
   return true;
 }
@@ -675,36 +685,43 @@ CGPoint bar_item_calculate_shadow_offsets(struct bar_item* bar_item) {
                 : 0));
 
   offset.y = (int)((bar_item->background.shadow.enabled
-                 ? max(bar_item->background.shadow.offset.x,0)
+                 ? max(bar_item->background.shadow.offset.y,0)
                  : 0)
               + (bar_item->icon.shadow.enabled
-                 ? max(bar_item->icon.shadow.offset.x, 0)
+                 ? max(bar_item->icon.shadow.offset.y, 0)
                  : 0)
               + (bar_item->icon.background.shadow.enabled
-                 ? max(bar_item->icon.background.shadow.offset.x, 0)
+                 ? max(bar_item->icon.background.shadow.offset.y, 0)
                  : 0)
               + (bar_item->label.background.shadow.enabled
-                 ? max(bar_item->label.background.shadow.offset.x, 0)
+                 ? max(bar_item->label.background.shadow.offset.y, 0)
                  : 0)
               + (bar_item->label.shadow.enabled
-                 ? max(bar_item->label.shadow.offset.x, 0)
+                 ? max(bar_item->label.shadow.offset.y, 0)
                  : 0)
               + (bar_item->background.enabled
-                 ? max(bar_item->background.x_offset, 0)
+                 ? max(bar_item->background.y_offset, 0)
                  : 0));
   return offset;
 }
 
-uint32_t bar_item_calculate_bounds(struct bar_item* bar_item, uint32_t bar_height, uint32_t x, uint32_t y) {
-  uint32_t content_x = x;
-  uint32_t content_y = y;
+uint32_t bar_item_calculate_bounds_with_override(struct bar_item* bar_item, CGFloat bar_height, CGFloat x, CGFloat y, CGFloat custom_width_override) {
+  // CGFloat outside [0, UINT32_MAX] is undefined when cast to uint32_t;
+  // clamp both ends first. In-range values cast exactly as before.
+  uint32_t content_x = (uint32_t)clamp(x, (CGFloat)0, (CGFloat)UINT32_MAX);
+  uint32_t content_y = (uint32_t)clamp(y, (CGFloat)0, (CGFloat)UINT32_MAX);
+  uint32_t bar_height_u = (uint32_t)clamp(bar_height, (CGFloat)0, (CGFloat)UINT32_MAX);
 
-  uint32_t bar_item_length = bar_item_get_length(bar_item, false);
+  // An override >= 0 acts as has_const_width with this width for this call
+  // only; the item's own fields are never modified.
+  uint32_t bar_item_length = custom_width_override >= 0
+                             ? (uint32_t)custom_width_override
+                             : bar_item_get_length(bar_item, false);
   uint32_t bar_item_content_length = bar_item_get_content_length(bar_item);
   if (bar_item_length > bar_item_content_length) {
-    if (bar_item->align == POSITION_CENTER)
+    if (bar_item->align == SLOT_CENTER)
       content_x += (bar_item_length - bar_item_content_length) / 2;
-    else if (bar_item->align == POSITION_RIGHT)
+    else if (bar_item->align == SLOT_RIGHT)
       content_x += bar_item_length - bar_item_content_length;
   }
 
@@ -742,7 +759,7 @@ uint32_t bar_item_calculate_bounds(struct bar_item* bar_item, uint32_t bar_heigh
                             content_right,
                             content_y + bar_item->y_offset,
                             bar_item_get_content_length(bar_item),
-                            bar_height                             );
+                            bar_height_u                           );
   }
 
   if (bar_item->has_alias)
@@ -761,11 +778,18 @@ uint32_t bar_item_calculate_bounds(struct bar_item* bar_item, uint32_t bar_heigh
                           sandwich_position,
                           content_y + bar_item->y_offset);
   if (bar_item->has_graph) {
-    uint32_t height = bar_item->background.enabled
-                      ? (bar_item->background.bounds.size.height
-                         - bar_item->background.border_width - 1)
-                      : (bar_height
+    // Same policy as the background branch below: never read the derived
+    // bounds.height back as configuration. For non-override items the outer
+    // height is the bar canvas (exactly what layout stored in bounds), so
+    // only the stale-bounds read disappears; the border subtraction stays
+    // gated on enabled exactly as before, so disabled backgrounds keep
+    // their old graph height too.
+    uint32_t height = bar_item->background.overrides_height
+                      ? background_configured_height(&bar_item->background)
+                      : (bar_height_u
                          - (g_bar_manager.background.border_width + 1));
+    if (bar_item->background.enabled)
+      height -= bar_item->background.border_width + 1;
 
     graph_calculate_bounds(&bar_item->graph,
                            sandwich_position,
@@ -774,9 +798,12 @@ uint32_t bar_item_calculate_bounds(struct bar_item* bar_item, uint32_t bar_heigh
   }
 
   if (bar_item->background.enabled) {
+    // bounds.height is derived (layout overwrites it); the configured
+    // override lives in configured_height. bar_manager.c and popup.c write
+    // other backgrounds' bounds directly, so they never reach this branch.
     uint32_t height = bar_item->background.overrides_height
-                      ? bar_item->background.bounds.size.height
-                      : (bar_height
+                      ? background_configured_height(&bar_item->background)
+                      : (bar_height_u
                          - (g_bar_manager.background.border_width + 1));
 
     background_calculate_bounds(&bar_item->background,
@@ -789,130 +816,111 @@ uint32_t bar_item_calculate_bounds(struct bar_item* bar_item, uint32_t bar_heigh
   return bar_item_length;
 }
 
-static bool background_has_clip_for_bar(struct background* background, struct bar* bar) {
-  if (bar->adid < 1 || background->num_clips < bar->adid) return false;
-  return background->clips[bar->adid - 1] != NULL;
+uint32_t bar_item_calculate_bounds(struct bar_item* bar_item, CGFloat bar_height, CGFloat x, CGFloat y) {
+  return bar_item_calculate_bounds_with_override(bar_item, bar_height, x, y, -1);
 }
 
-static void background_clear_clip_for_bar(struct background* background, struct bar* bar) {
-  if (!background_has_clip_for_bar(background, bar)) return;
-  free(background->clips[bar->adid - 1]);
-  background->clips[bar->adid - 1] = NULL;
+struct bg_clip_entry {
+  struct background* background;
+  struct badge* badge;
+  struct text* host;
+};
+
+// Returns false without writing when full. Overflow is a programming
+// error (collector grew past caller capacity), so assert in debug builds;
+// the guard keeps release builds memory-safe.
+static bool bg_clip_entry_add(struct bg_clip_entry* entries,
+                              uint32_t capacity,
+                              uint32_t* count,
+                              struct background* background,
+                              struct badge* badge,
+                              struct text* host) {
+  if (*count >= capacity) {
+    assert(*count < capacity);
+    return false;
+  }
+  entries[*count] = (struct bg_clip_entry){ background, badge, host };
+  (*count)++;
+  return true;
 }
 
-static bool text_badge_clips_bar(struct text* text) {
-  return text->drawing
-         && text->badge.drawing
-         && background_clips_bar(&text->badge.background);
+// Every background that can own a clip for this item, collected once.
+// badge == NULL entries are plain backgrounds; badge entries carry the
+// badge and, for text badges, the host text whose drawing gates the clip.
+// Callers pass capacity derived from their entries array (array_count,
+// currently 16); the collector adds at most 12 backgrounds today, so
+// capacity has headroom and overflow asserts in bg_clip_entry_add.
+static uint32_t bar_item_collect_clip_backgrounds(struct bar_item* bar_item,
+                                                  struct bg_clip_entry* entries,
+                                                  uint32_t capacity) {
+  uint32_t count = 0;
+  bg_clip_entry_add(entries, capacity, &count, &bar_item->background, NULL, NULL);
+  bg_clip_entry_add(entries, capacity, &count, &bar_item->icon.background, NULL, NULL);
+  bg_clip_entry_add(entries, capacity, &count, &bar_item->label.background, NULL, NULL);
+  bg_clip_entry_add(entries, capacity, &count, &bar_item->icon.badge.background, &bar_item->icon.badge, &bar_item->icon);
+  bg_clip_entry_add(entries, capacity, &count, &bar_item->label.badge.background, &bar_item->label.badge, &bar_item->label);
+  if (bar_item->has_slider) {
+    bg_clip_entry_add(entries, capacity, &count, &bar_item->slider.background, NULL, NULL);
+    bg_clip_entry_add(entries, capacity, &count, &bar_item->slider.foreground, NULL, NULL);
+    bg_clip_entry_add(entries, capacity, &count, &bar_item->slider.knob.background, NULL, NULL);
+    bg_clip_entry_add(entries, capacity, &count, &bar_item->slider.knob.badge.background, &bar_item->slider.knob.badge, &bar_item->slider.knob);
+  }
+  if (bar_item->has_ring) {
+    bg_clip_entry_add(entries, capacity, &count, &bar_item->ring.marker.background, NULL, NULL);
+    bg_clip_entry_add(entries, capacity, &count, &bar_item->ring.marker.badge.background, &bar_item->ring.marker.badge, &bar_item->ring.marker);
+    bg_clip_entry_add(entries, capacity, &count, &bar_item->ring.badge.background, &bar_item->ring.badge, NULL);
+  }
+  return count;
 }
 
-static bool badge_clips_bar(struct badge* badge) {
-  return badge->drawing
-         && background_clips_bar(&badge->background);
+static bool bg_clip_entry_badge_clips_bar(struct bg_clip_entry* entry) {
+  return entry->badge->drawing
+         && (!entry->host || entry->host->drawing)
+         && background_clips_bar(entry->background);
 }
-
-
-static bool text_badge_clip_needs_update_for_bar(struct text* text,
-                                                 struct bar* bar   ) {
-  if (text_badge_clips_bar(text))
-    return background_clip_needs_update(&text->badge.background, bar);
-
-  return background_has_clip_for_bar(&text->badge.background, bar);
-}
-
-static bool badge_clip_needs_update_for_bar(struct badge* badge,
-                                            struct bar* bar    ) {
-  if (badge_clips_bar(badge))
-    return background_clip_needs_update(&badge->background, bar);
-
-  return background_has_clip_for_bar(&badge->background, bar);
-}
-
-
-static void text_badge_clip_bar(struct text* text, int offset, struct bar* bar) {
-  if (text_badge_clips_bar(text))
-    background_clip_bar(&text->badge.background, offset, bar);
-  else
-    background_clear_clip_for_bar(&text->badge.background, bar);
-}
-
-static void badge_clip_bar(struct badge* badge, int offset, struct bar* bar) {
-  if (badge_clips_bar(badge))
-    background_clip_bar(&badge->background, offset, bar);
-  else
-    background_clear_clip_for_bar(&badge->background, bar);
-}
-
 
 bool bar_item_clip_needs_update_for_bar(struct bar_item* bar_item, struct bar* bar) {
-  bool needs_update = false;
-
-  needs_update |= background_clip_needs_update(&bar_item->background, bar)
-               || background_clip_needs_update(&bar_item->icon.background, bar)
-               || background_clip_needs_update(&bar_item->label.background, bar)
-               || text_badge_clip_needs_update_for_bar(&bar_item->icon, bar)
-               || text_badge_clip_needs_update_for_bar(&bar_item->label, bar);
-
-  if (bar_item->has_slider) {
-    needs_update |= background_clip_needs_update(&bar_item->slider.background, bar)
-                 || background_clip_needs_update(&bar_item->slider.foreground, bar)
-                 || background_clip_needs_update(&bar_item->slider.knob.background, bar)
-                 || text_badge_clip_needs_update_for_bar(&bar_item->slider.knob,
-                                                         bar                    );
+  struct bg_clip_entry entries[16];
+  uint32_t count = bar_item_collect_clip_backgrounds(bar_item, entries, (uint32_t)array_count(entries));
+  for (uint32_t i = 0; i < count; i++) {
+    struct bg_clip_entry* entry = &entries[i];
+    bool needs_update;
+    if (!entry->badge || bg_clip_entry_badge_clips_bar(entry))
+      needs_update = background_clip_needs_update(entry->background, bar);
+    else
+      needs_update = background_has_clip_for_bar(entry->background, bar);
+    if (needs_update) return true;
   }
-
-  if (bar_item->has_ring) {
-    needs_update |= background_clip_needs_update(&bar_item->ring.marker.background,
-                                                bar                              )
-                 || text_badge_clip_needs_update_for_bar(&bar_item->ring.marker,
-                                                         bar                    )
-                 || badge_clip_needs_update_for_bar(&bar_item->ring.badge, bar);
-  }
-
-  return needs_update;
+  return false;
 }
 
 bool bar_item_clips_bar(struct bar_item* bar_item, struct bar* bar) {
-  return background_clips_bar(&bar_item->background)
-         || background_clips_bar(&bar_item->icon.background)
-         || background_clips_bar(&bar_item->label.background)
-         || text_badge_clips_bar(&bar_item->icon)
-         || background_has_clip_for_bar(&bar_item->icon.badge.background, bar)
-         || text_badge_clips_bar(&bar_item->label)
-         || background_has_clip_for_bar(&bar_item->label.badge.background, bar)
-         || (bar_item->has_slider
-             && (background_clips_bar(&bar_item->slider.background)
-                 || background_clips_bar(&bar_item->slider.foreground)
-                 || background_clips_bar(&bar_item->slider.knob.background)
-                 || text_badge_clips_bar(&bar_item->slider.knob)
-                 || background_has_clip_for_bar(&bar_item->slider.knob.badge.background,
-                                                bar                                  )))
-         || (bar_item->has_ring
-             && (background_clips_bar(&bar_item->ring.marker.background)
-                 || text_badge_clips_bar(&bar_item->ring.marker)
-                 || background_has_clip_for_bar(&bar_item->ring.marker.badge.background,
-                                                bar                                  )
-                 || badge_clips_bar(&bar_item->ring.badge)
-                 || background_has_clip_for_bar(&bar_item->ring.badge.background,
-                                                bar                                  )));
+  struct bg_clip_entry entries[16];
+  uint32_t count = bar_item_collect_clip_backgrounds(bar_item, entries, (uint32_t)array_count(entries));
+  for (uint32_t i = 0; i < count; i++) {
+    struct bg_clip_entry* entry = &entries[i];
+    if (!entry->badge) {
+      if (background_clips_bar(entry->background)) return true;
+    } else if (bg_clip_entry_badge_clips_bar(entry)
+               || background_has_clip_for_bar(entry->background, bar)) {
+      return true;
+    }
+  }
+  return false;
 }
 
-void bar_item_clip_bar(struct bar_item* bar_item, int offset, struct bar* bar) {
-  background_clip_bar(&bar_item->background, offset, bar);
-  background_clip_bar(&bar_item->icon.background, offset, bar);
-  background_clip_bar(&bar_item->label.background, offset, bar);
-  text_badge_clip_bar(&bar_item->icon, offset, bar);
-  text_badge_clip_bar(&bar_item->label, offset, bar);
-  if (bar_item->has_slider) {
-    background_clip_bar(&bar_item->slider.background, offset, bar);
-    background_clip_bar(&bar_item->slider.foreground, offset, bar);
-    background_clip_bar(&bar_item->slider.knob.background, offset, bar);
-    text_badge_clip_bar(&bar_item->slider.knob, offset, bar);
-  }
-  if (bar_item->has_ring) {
-    background_clip_bar(&bar_item->ring.marker.background, offset, bar);
-    text_badge_clip_bar(&bar_item->ring.marker, offset, bar);
-    badge_clip_bar(&bar_item->ring.badge, offset, bar);
+void bar_item_clip_bar(struct bar_item* bar_item, CGFloat dx, CGFloat dy, struct bar* bar) {
+  struct bg_clip_entry entries[16];
+  uint32_t count = bar_item_collect_clip_backgrounds(bar_item, entries, (uint32_t)array_count(entries));
+  for (uint32_t i = 0; i < count; i++) {
+    struct bg_clip_entry* entry = &entries[i];
+    if (!entry->badge) {
+      background_clip_bar(entry->background, dx, dy, bar);
+    } else if (bg_clip_entry_badge_clips_bar(entry)) {
+      background_clip_bar(entry->background, dx, dy, bar);
+    } else {
+      background_clear_clip_for_bar(entry->background, bar);
+    }
   }
 }
 
@@ -929,8 +937,8 @@ void bar_item_draw(struct bar_item* bar_item, CGContextRef context) {
   if (bar_item->has_slider) slider_draw(&bar_item->slider, context);
   if (bar_item->has_ring) ring_draw(&bar_item->ring, context);
 
-  text_draw_badge(&bar_item->icon, context);
-  text_draw_badge(&bar_item->label, context);
+  if (bar_item->icon.drawing) badge_draw(&bar_item->icon.badge, context);
+  if (bar_item->label.drawing) badge_draw(&bar_item->label.badge, context);
 }
 
 void bar_item_change_space(struct bar_item* bar_item, uint64_t dsid, uint32_t adid) {
@@ -946,6 +954,7 @@ static void bar_item_clear_pointers(struct bar_item* bar_item) {
   bar_item->click_script = NULL;
   bar_item->tooltip = NULL;
   bar_item->group = NULL;
+  bar_item->parent = NULL;
   bar_item->signal_args.env_vars.vars = NULL;
   bar_item->signal_args.env_vars.count = 0;
   bar_item->windows = NULL;
@@ -966,10 +975,30 @@ static void bar_item_clear_pointers(struct bar_item* bar_item) {
 }
 
 void bar_item_inherit_from_item(struct bar_item* bar_item, struct bar_item* ancestor) {
+  // A clone is initialized from the default item and then inherits its
+  // parent, so this can run twice on one item. The copy helpers below do
+  // not free their destination, so release everything owned by a previous
+  // run first; on a fresh (zeroed/initialized) item these are no-ops.
   text_destroy(&bar_item->icon);
   text_destroy(&bar_item->label);
   text_destroy(&bar_item->slider.knob);
   ring_destroy(&bar_item->ring);
+  // graph_destroy skips disabled graphs, but graph_setup overwrites y
+  // unconditionally: free it directly so a prior allocation cannot leak.
+  if (bar_item->graph.y) {
+    free(bar_item->graph.y);
+    bar_item->graph.y = NULL;
+  }
+  shapes_destroy(&bar_item->shapes);
+  env_vars_destroy(&bar_item->signal_args.env_vars);
+  alias_destroy(&bar_item->alias);
+  background_destroy(&bar_item->background);
+  background_destroy(&bar_item->popup.background);
+  for (int j = 1; j <= bar_item->num_windows; j++)
+    bar_item_remove_window(bar_item, j);
+  if (bar_item->windows) free(bar_item->windows);
+  bar_item->windows = NULL;
+  bar_item->num_windows = 0;
   
   char* name = bar_item->name;
   char* script = bar_item->script;
@@ -986,7 +1015,7 @@ void bar_item_inherit_from_item(struct bar_item* bar_item, struct bar_item* ance
 
   text_copy(&bar_item->icon, &ancestor->icon);
   text_copy(&bar_item->label, &ancestor->label);
-  text_copy(&bar_item->slider.knob, &ancestor->slider.knob);
+  slider_copy(&bar_item->slider, &ancestor->slider);
   ring_copy(&bar_item->ring, &ancestor->ring);
 
   shapes_copy(&bar_item->shapes, &ancestor->shapes);
@@ -1013,29 +1042,57 @@ void bar_item_inherit_from_item(struct bar_item* bar_item, struct bar_item* ance
     bar_item->alias.name = string_copy(ancestor->alias.name);
   if (ancestor->alias.owner)
     bar_item->alias.owner = string_copy(ancestor->alias.owner);
+  image_copy(&bar_item->alias.image,
+             ancestor->alias.image.image_ref);
 
-  image_copy(&bar_item->background.image,
-             ancestor->background.image.image_ref);
+  // background_copy reassigns every scalar field, drops the shared
+  // clips/image pointers memcpy left behind, and owns a fresh image copy.
+  // icon/label backgrounds are copied by their text_copy above; the item
+  // and popup backgrounds are copied here -- popup especially, whose
+  // pointers popup_clear_pointers never nulled (shared with ancestor and
+  // double-freed on destroy without this copy).
+  background_copy(&bar_item->background, &ancestor->background);
+  background_copy(&bar_item->popup.background, &ancestor->popup.background);
 
-  image_copy(&bar_item->icon.background.image,
-             ancestor->icon.background.image.image_ref);
-
-  image_copy(&bar_item->label.background.image,
-             ancestor->label.background.image.image_ref);
+  // Generic env copy first (dest cleared by clear_pointers); the SPACE
+  // special-case below then overwrites SELECTED/SID/DID as before.
+  env_vars_copy(&bar_item->signal_args.env_vars,
+                &ancestor->signal_args.env_vars);
 
   if (bar_item->type == BAR_COMPONENT_SPACE) {
     env_vars_set(&bar_item->signal_args.env_vars,
                  string_copy("SELECTED"),
                  string_copy("false")            );
 
+    // env_vars_get_value_for_key returns NULL when the key is absent and
+    // string_copy dereferences its argument, so fall back to the defaults
+    // bar_item_set_type installs ("0"/"0") instead of copying NULL.
+    char* sid = env_vars_get_value_for_key(&ancestor->signal_args.env_vars,
+                                           "SID");
+    char* did = env_vars_get_value_for_key(&ancestor->signal_args.env_vars,
+                                           "DID");
     env_vars_set(&bar_item->signal_args.env_vars,
                  string_copy("SID"),
-                 string_copy(env_vars_get_value_for_key(&ancestor->signal_args.env_vars,
-                                                        "DID")                          ));
+                 string_copy(sid ? sid : "0")    );
     env_vars_set(&bar_item->signal_args.env_vars,
                  string_copy("DID"),
-                 string_copy(env_vars_get_value_for_key(&ancestor->signal_args.env_vars,
-                                                        "DID")                          ));
+                 string_copy(did ? did : "0")    );
+  }
+
+  // clear_pointers cleared the copied popup parent, so a cloned popup
+  // member (SLOT_POPUP with no host) would dereference NULL downstream.
+  // It is not in any popup now; fall back to the default slot.
+  if (bar_item->position == SLOT_POPUP && bar_item->parent == NULL)
+    bar_item->position = SLOT_LEFT;
+
+  // memcpy copied the ancestor's type and clear_pointers nulled the group
+  // pointer, leaving a bracket clone with type GROUP but no group (bounds
+  // calculation dereferences it). Mirror bar_item_set_type: a fresh group
+  // whose only member initially is the clone itself.
+  if (bar_item->type == BAR_COMPONENT_GROUP) {
+    bar_item->group = group_create();
+    group_init(bar_item->group);
+    group_add_member(bar_item->group, bar_item);
   }
 }
 
@@ -1105,22 +1162,22 @@ void bar_item_serialize(struct bar_item* bar_item, FILE* rsp) {
 
   char position[32] = { 0 };
   switch (bar_item->position) {
-    case POSITION_LEFT:
+    case SLOT_LEFT:
       snprintf(position, 32, "left");
       break;
-    case POSITION_RIGHT:
+    case SLOT_RIGHT:
       snprintf(position, 32, "right");
       break;
-    case POSITION_CENTER:
+    case SLOT_CENTER:
       snprintf(position, 32, "center");
       break;
-    case POSITION_CENTER_LEFT:
+    case SLOT_CENTER_LEFT:
       snprintf(position, 32, "q");
       break;
-    case POSITION_CENTER_RIGHT:
+    case SLOT_CENTER_RIGHT:
       snprintf(position, 32, "e");
       break;
-    case POSITION_POPUP:
+    case SLOT_POPUP:
       snprintf(position, 32, "popup");
       break;
     default:
@@ -1244,86 +1301,164 @@ void bar_item_serialize(struct bar_item* bar_item, FILE* rsp) {
   fprintf(rsp, "\n}\n");
 }
 
+// associated_space/associated_display tokens are raw bit positions, not
+// 1-based ids (consumers test them as (1 << sid) / (1 << did)), and 0 is
+// meaningful (bit 0). Accepts the same strtoul forms as HEAD (base 0), but
+// rejects garbage, negative wrap, and positions > 31 instead of feeding
+// them to an unbounded shift; callers skip and report rejected tokens.
+static bool bar_item_token_to_bit(const char* text, uint32_t* bit) {
+  if (!text || !*text || !bit) return false;
+  char* end = NULL;
+  unsigned long value = strtoul(text, &end, 0);
+  if (end == text || *end != '\0' || value > 31) return false;
+  *bit = 1u << value;
+  return true;
+}
+
+struct bar_item_subdomain_context {
+  struct bar_item* bar_item;
+  bool needs_refresh;
+};
+
+static struct token bar_item_subdomain_token(const char* property) {
+  return (struct token){ (char*)property, strlen(property) };
+}
+
+static bool bar_item_subdomain_icon(FILE* rsp, const char* property, char* message, void* context) {
+  struct bar_item_subdomain_context* subdomain_context = context;
+  subdomain_context->needs_refresh = text_parse_sub_domain(&subdomain_context->bar_item->icon,
+                                                           rsp,
+                                                           bar_item_subdomain_token(property),
+                                                           message);
+  return true;
+}
+
+static bool bar_item_subdomain_label(FILE* rsp, const char* property, char* message, void* context) {
+  struct bar_item_subdomain_context* subdomain_context = context;
+  subdomain_context->needs_refresh = text_parse_sub_domain(&subdomain_context->bar_item->label,
+                                                           rsp,
+                                                           bar_item_subdomain_token(property),
+                                                           message);
+  return true;
+}
+
+static bool bar_item_subdomain_background(FILE* rsp, const char* property, char* message, void* context) {
+  struct bar_item_subdomain_context* subdomain_context = context;
+  subdomain_context->needs_refresh = background_parse_sub_domain(&subdomain_context->bar_item->background,
+                                                                 rsp,
+                                                                 bar_item_subdomain_token(property),
+                                                                 message);
+  return true;
+}
+
+static bool bar_item_subdomain_popup(FILE* rsp, const char* property, char* message, void* context) {
+  struct bar_item_subdomain_context* subdomain_context = context;
+  subdomain_context->needs_refresh = popup_parse_sub_domain(&subdomain_context->bar_item->popup,
+                                                            rsp,
+                                                            bar_item_subdomain_token(property),
+                                                            message);
+  return true;
+}
+
+static bool bar_item_subdomain_shape(FILE* rsp, const char* property, char* message, void* context) {
+  struct bar_item_subdomain_context* subdomain_context = context;
+  subdomain_context->needs_refresh = shapes_parse_sub_domain(&subdomain_context->bar_item->shapes,
+                                                             rsp,
+                                                             bar_item_subdomain_token(property),
+                                                             message);
+  return true;
+}
+
+static bool bar_item_subdomain_graph(FILE* rsp, const char* property, char* message, void* context) {
+  struct bar_item_subdomain_context* subdomain_context = context;
+  struct bar_item* bar_item = subdomain_context->bar_item;
+  if (bar_item->has_graph || bar_item == &g_bar_manager.default_item) {
+    subdomain_context->needs_refresh = graph_parse_sub_domain(&bar_item->graph,
+                                                              rsp,
+                                                              bar_item_subdomain_token(property),
+                                                              message);
+  } else {
+    respond(rsp, "[!] Item (%s): Trying to set a graph property on a non-graph item\n", bar_item->name);
+  }
+  return true;
+}
+
+static bool bar_item_subdomain_alias(FILE* rsp, const char* property, char* message, void* context) {
+  struct bar_item_subdomain_context* subdomain_context = context;
+  struct bar_item* bar_item = subdomain_context->bar_item;
+  if (bar_item->has_alias || bar_item == &g_bar_manager.default_item) {
+    subdomain_context->needs_refresh = alias_parse_sub_domain(&bar_item->alias,
+                                                              rsp,
+                                                              bar_item_subdomain_token(property),
+                                                              message);
+  } else {
+    respond(rsp, "[!] Item (%s): Trying to set an alias property on a non-alias item\n", bar_item->name);
+  }
+  return true;
+}
+
+static bool bar_item_subdomain_slider(FILE* rsp, const char* property, char* message, void* context) {
+  struct bar_item_subdomain_context* subdomain_context = context;
+  struct bar_item* bar_item = subdomain_context->bar_item;
+  if (bar_item->has_slider || bar_item == &g_bar_manager.default_item) {
+    subdomain_context->needs_refresh = slider_parse_sub_domain(&bar_item->slider,
+                                                               rsp,
+                                                               bar_item_subdomain_token(property),
+                                                               message);
+  } else {
+    respond(rsp, "[!] Item (%s): Trying to set a slider property on a non-slider item\n", bar_item->name);
+  }
+  return true;
+}
+
+static bool bar_item_subdomain_ring(FILE* rsp, const char* property, char* message, void* context) {
+  struct bar_item_subdomain_context* subdomain_context = context;
+  struct bar_item* bar_item = subdomain_context->bar_item;
+  if (bar_item->has_ring || bar_item == &g_bar_manager.default_item) {
+    subdomain_context->needs_refresh = ring_parse_sub_domain(&bar_item->ring,
+                                                             rsp,
+                                                             bar_item_subdomain_token(property),
+                                                             message);
+  } else {
+    respond(rsp, "[!] Item (%s): Trying to set a ring property on a non-ring item\n", bar_item->name);
+  }
+  return true;
+}
+
 void bar_item_parse_set_message(struct bar_item* bar_item, char* message, FILE* rsp) {
   bool needs_refresh = false;
   struct token property = get_token(&message);
 
-  struct key_value_pair key_value_pair = get_key_value_pair(property.text,'.');
-  if (key_value_pair.key && key_value_pair.value) {
-    struct token subdom = { key_value_pair.key, strlen(key_value_pair.key) };
-    struct token entry = { key_value_pair.value, strlen(key_value_pair.value)};
-    if (token_equals(subdom, SUB_DOMAIN_ICON)) {
-      needs_refresh = text_parse_sub_domain(&bar_item->icon,
-                                            rsp,
-                                            entry,
-                                            message         );
-    }
-    else if (token_equals(subdom, SUB_DOMAIN_LABEL)) {
-      needs_refresh = text_parse_sub_domain(&bar_item->label,
-                                            rsp,
-                                            entry,
-                                            message          );
-    }
-    else if (token_equals(subdom, SUB_DOMAIN_BACKGROUND)) {
-      needs_refresh = background_parse_sub_domain(&bar_item->background,
-                                                  rsp,
-                                                  entry,
-                                                  message               );
-    }
-    else if (token_equals(subdom, SUB_DOMAIN_POPUP)) {
-      needs_refresh = popup_parse_sub_domain(&bar_item->popup,
-                                             rsp,
-                                             entry,
-                                             message          );
-    }
-    else if (token_equals(subdom, SUB_DOMAIN_SHAPE)) {
-      needs_refresh = shapes_parse_sub_domain(&bar_item->shapes,
-                                              rsp,
-                                              entry,
-                                              message          );
-    }
-    else if (token_equals(subdom, SUB_DOMAIN_GRAPH)) {
-      if (bar_item->has_graph || bar_item == &g_bar_manager.default_item) {
-        needs_refresh = graph_parse_sub_domain(&bar_item->graph,
-                                               rsp,
-                                               entry,
-                                               message          );
-      } else {
-        respond(rsp, "[!] Item (%s): Trying to set a graph property on a non-graph item\n", bar_item->name);
-      }
-    }
-    else if (token_equals(subdom, SUB_DOMAIN_ALIAS)) {
-      if (bar_item->has_alias || bar_item == &g_bar_manager.default_item) {
-        needs_refresh = alias_parse_sub_domain(&bar_item->alias,
-                                               rsp,
-                                               entry,
-                                               message          );
-      } else {
-        respond(rsp, "[!] Item (%s): Trying to set an alias property on a non-alias item\n", bar_item->name);
-      }
-    }
-    else if (token_equals(subdom, SUB_DOMAIN_SLIDER)) {
-      if (bar_item->has_slider || bar_item == &g_bar_manager.default_item) {
-        needs_refresh = slider_parse_sub_domain(&bar_item->slider,
-                                                rsp,
-                                                entry,
-                                                message           );
-      } else {
-        respond(rsp, "[!] Item (%s): Trying to set a slider property on a non-slider item\n", bar_item->name);
-      }
-    }
-    else if (token_equals(subdom, SUB_DOMAIN_RING)) {
-      if (bar_item->has_ring || bar_item == &g_bar_manager.default_item) {
-        needs_refresh = ring_parse_sub_domain(&bar_item->ring,
-                                              rsp,
-                                              entry,
-                                              message         );
-      } else {
-        respond(rsp, "[!] Item (%s): Trying to set a ring property on a non-ring item\n", bar_item->name);
-      }
-    }
-    else {
-      respond(rsp, "[!] Item (%s): Invalid subdomain '%s'\n", bar_item->name, subdom.text);
+  // Split at the first '.' without mutating the property token: dispatch
+  // passes the remainder to the matching subdomain handler. A trailing dot
+  // with an empty remainder falls through to the plain-property chain below,
+  // exactly as the old key/value split treated it.
+  char* dot = memchr(property.text, '.', property.length);
+  if (dot && dot != property.text + property.length - 1) {
+    struct bar_item_subdomain_context subdomain_context = { bar_item, false };
+    const struct subdomain_entry subdomain_table[] = {
+      { SUB_DOMAIN_ICON,       bar_item_subdomain_icon,       &subdomain_context },
+      { SUB_DOMAIN_LABEL,      bar_item_subdomain_label,      &subdomain_context },
+      { SUB_DOMAIN_BACKGROUND, bar_item_subdomain_background, &subdomain_context },
+      { SUB_DOMAIN_POPUP,      bar_item_subdomain_popup,      &subdomain_context },
+      { SUB_DOMAIN_SHAPE,      bar_item_subdomain_shape,      &subdomain_context },
+      { SUB_DOMAIN_GRAPH,      bar_item_subdomain_graph,      &subdomain_context },
+      { SUB_DOMAIN_ALIAS,      bar_item_subdomain_alias,      &subdomain_context },
+      { SUB_DOMAIN_SLIDER,     bar_item_subdomain_slider,     &subdomain_context },
+      { SUB_DOMAIN_RING,       bar_item_subdomain_ring,       &subdomain_context },
+    };
+    if (dispatch_subdomain(rsp,
+                           property.text,
+                           message,
+                           subdomain_table,
+                           array_count(subdomain_table))) {
+      needs_refresh = subdomain_context.needs_refresh;
+    } else {
+      respond(rsp,
+              "[!] Item (%s): Invalid subdomain '%.*s'\n",
+              bar_item->name,
+              (int)(dot - property.text),
+              property.text);
     }
   }
   else if (token_equals(property, PROPERTY_ICON)) {
@@ -1413,7 +1548,7 @@ void bar_item_parse_set_message(struct bar_item* bar_item, char* message, FILE* 
                                                               '.'           );
 
     if (key_value_pair.key && key_value_pair.value) {
-      if (key_value_pair.key[0] == POSITION_POPUP) {
+      if (key_value_pair.key[0] == SLOT_POPUP) {
         int item_index_for_name = bar_manager_get_item_index_for_name(&g_bar_manager,
                                                                       key_value_pair.value);
         if (item_index_for_name < 0) {
@@ -1442,10 +1577,15 @@ void bar_item_parse_set_message(struct bar_item* bar_item, char* message, FILE* 
     char** list = token_split(token, ',', &count);
     if (list && count > 0) {
       for (int i = 0; i < count; i++) {
-        bar_item_append_associated_space(bar_item,
-                                         1 << strtoul(list[i],
-                                                      NULL,
-                                                      0       ));
+        uint32_t bit;
+        if (bar_item_token_to_bit(list[i], &bit)) {
+          bar_item_append_associated_space(bar_item, bit);
+        } else {
+          respond(rsp,
+                  "[!] Item (%s): Invalid associated_space '%s'\n",
+                  bar_item->name,
+                  list[i]);
+        }
       }
       free(list);
     }
@@ -1468,10 +1608,15 @@ void bar_item_parse_set_message(struct bar_item* bar_item, char* message, FILE* 
           all_displays = true;
         }
         else {
-          bar_item_append_associated_display(bar_item,
-                                             1 << strtoul(list[i],
-                                                          NULL,
-                                                          0       ));
+          uint32_t bit;
+          if (bar_item_token_to_bit(list[i], &bit)) {
+            bar_item_append_associated_display(bar_item, bit);
+          } else {
+            respond(rsp,
+                    "[!] Item (%s): Invalid associated_display '%s'\n",
+                    bar_item->name,
+                    list[i]);
+          }
         }
       }
       free(list);

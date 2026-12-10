@@ -52,6 +52,14 @@ void slider_init(struct slider* slider) {
   background_set_color(&slider->foreground, slider->foreground_color);
 }
 
+// Precondition: dest must already be destroyed/cleared (see bar_item_inherit_from_item); slider_copy does not free dest contents, matching text_copy/badge_copy.
+void slider_copy(struct slider* slider, struct slider* source) {
+  if (slider == source) return;
+  background_copy(&slider->background, &source->background);
+  background_copy(&slider->foreground, &source->foreground);
+  text_copy(&slider->knob, &source->knob);
+}
+
 void slider_clear_pointers(struct slider* slider) {
   background_clear_pointers(&slider->background);
   background_clear_pointers(&slider->foreground);
@@ -97,7 +105,7 @@ void slider_draw(struct slider* slider, CGContextRef context) {
   background_draw(&slider->background, context);
   background_draw(&slider->foreground, context);
   text_draw(&slider->knob, context);
-  text_draw_badge(&slider->knob, context);
+  if (slider->knob.drawing) badge_draw(&slider->knob.badge, context);
 }
 
 void slider_destroy(struct slider* slider) {
@@ -115,8 +123,7 @@ void slider_serialize(struct slider* slider, char* indent, FILE* rsp) {
                indent, slider->percentage,
                indent, (int)slider->background.bounds.size.width);
 
-  char deeper_indent[strlen(indent) + 2];
-  snprintf(deeper_indent, strlen(indent) + 2, "%s\t", indent);
+  char* deeper_indent = indent_deeper(indent);
 
   fprintf(rsp, "%s\"background\": {\n", indent);
   background_serialize(&slider->background, deeper_indent, rsp, false);
@@ -125,6 +132,55 @@ void slider_serialize(struct slider* slider, char* indent, FILE* rsp) {
   fprintf(rsp, "%s\"knob\": {\n", indent);
   text_serialize(&slider->knob, deeper_indent, rsp);
   fprintf(rsp, "\n%s}", indent);
+  free(deeper_indent);
+}
+
+struct slider_subdomain_context {
+  struct slider* slider;
+  bool needs_refresh;
+};
+
+static struct token slider_subdomain_token(const char* property) {
+  return (struct token){ (char*)property, strlen(property) };
+}
+
+static bool slider_subdomain_background(FILE* rsp, const char* property, char* message, void* context) {
+  struct slider_subdomain_context* subdomain_context = context;
+  struct slider* slider = subdomain_context->slider;
+  // Colour belongs to background only: parsing it into foreground would
+  // register colour animations a reset cannot reliably cancel, and a
+  // set_color reset would re-enable a disabled foreground. Skip it there.
+  const char* first_dot = strchr(property, '.');
+  struct token first_segment = { (char*)property,
+                                 first_dot ? (int)(first_dot - property)
+                                           : (int)strlen(property) };
+  if (!token_equals(first_segment, PROPERTY_COLOR)) {
+    // Each parse mutates '.' in its token buffer, so use a fresh copy.
+    char* foreground_property = string_copy((char*)property);
+    struct token foreground_token = { foreground_property, strlen(foreground_property) };
+    background_parse_sub_domain(&slider->foreground,
+                                rsp,
+                                foreground_token,
+                                message                 );
+    free(foreground_property);
+  }
+  char* background_property = string_copy((char*)property);
+  struct token background_token = { background_property, strlen(background_property) };
+  subdomain_context->needs_refresh = background_parse_sub_domain(&slider->background,
+                                                                 rsp,
+                                                                 background_token,
+                                                                 message                 );
+  free(background_property);
+  return true;
+}
+
+static bool slider_subdomain_knob(FILE* rsp, const char* property, char* message, void* context) {
+  struct slider_subdomain_context* subdomain_context = context;
+  subdomain_context->needs_refresh = text_parse_sub_domain(&subdomain_context->slider->knob,
+                                                           rsp,
+                                                           slider_subdomain_token(property),
+                                                           message                 );
+  return true;
 }
 
 bool slider_parse_sub_domain(struct slider* slider, FILE* rsp, struct token property, char* message) {
@@ -162,23 +218,30 @@ bool slider_parse_sub_domain(struct slider* slider, FILE* rsp, struct token prop
                                           message        );
   }
   else {
-    struct key_value_pair key_value_pair = get_key_value_pair(property.text, '.');
-    if (key_value_pair.key && key_value_pair.value) {
-      struct token subdom = { key_value_pair.key, strlen(key_value_pair.key) };
-      struct token entry = { key_value_pair.value, strlen(key_value_pair.value) };
-      if (token_equals(subdom, SUB_DOMAIN_BACKGROUND)) {
-        background_parse_sub_domain(&slider->foreground, rsp, entry, message);
-        background_set_color(&slider->foreground, slider->foreground_color);
-        return background_parse_sub_domain(&slider->background, rsp, entry, message);
+    char* dot = memchr(property.text, '.', property.length);
+    if (dot && dot != property.text + property.length - 1) {
+      struct slider_subdomain_context subdomain_context = { slider, false };
+      const struct subdomain_entry subdomain_table[] = {
+        { SUB_DOMAIN_BACKGROUND, slider_subdomain_background, &subdomain_context },
+        { SUB_DOMAIN_KNOB,       slider_subdomain_knob,       &subdomain_context },
+      };
+      if (dispatch_subdomain(rsp,
+                             property.text,
+                             message,
+                             subdomain_table,
+                             array_count(subdomain_table))) {
+        return subdomain_context.needs_refresh;
       }
-      else if (token_equals(subdom, SUB_DOMAIN_KNOB))
-        return text_parse_sub_domain(&slider->knob, rsp, entry, message);
-      else {
-        respond(rsp, "[!] Slider: Invalid subdomain '%s' \n", subdom.text);
-      }
+      respond(rsp,
+              "[!] Slider: Invalid subdomain '%.*s' \n",
+              (int)(dot - property.text),
+              property.text);
     }
     else {
-      respond(rsp, "[!] Slider: Invalid property '%s'\n", property.text);
+      respond(rsp,
+              "[!] Slider: Invalid property '%.*s'\n",
+              (int)(dot ? dot - property.text : property.length),
+              property.text);
     }
   }
 

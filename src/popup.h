@@ -5,6 +5,7 @@
 
 struct bar_item;
 struct bar;
+struct bar_geometry;
 
 struct popup {
   bool drawing;
@@ -49,6 +50,8 @@ void popup_remove_item(struct popup* popup, struct bar_item* bar_item);
 void popup_clear_pointers(struct popup* popup);
 
 uint32_t popup_get_width(struct popup* popup);
+CGPoint popup_anchor_for_item(struct bar_item* item, CGRect host_frame, const struct bar_geometry* geometry, CGRect display_bounds, CGSize anchor_size, char align);
+void popup_measure_bounds(struct popup* popup, struct bar* bar);
 void popup_calculate_bounds(struct popup* popup, struct bar* bar);
 void popup_draw(struct popup* popup);
 void popup_destroy(struct popup* popup);

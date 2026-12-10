@@ -13,6 +13,8 @@ struct slider {
   struct background foreground;
 };
 
+// Precondition: dest must already be destroyed/cleared (see bar_item_inherit_from_item); slider_copy does not free dest contents, matching text_copy/badge_copy.
+void slider_copy(struct slider* slider, struct slider* source);
 void slider_init(struct slider* slider);
 void slider_clear_pointers(struct slider* slider);
 void slider_setup(struct slider* slider, uint32_t width);

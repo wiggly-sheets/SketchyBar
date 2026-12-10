@@ -26,7 +26,7 @@ bool bar_draws_item(struct bar* bar, struct bar_item* bar_item) {
         && (bar_item->type != BAR_COMPONENT_SPACE)        )
       return false;
 
-    if (bar_item->position == POSITION_POPUP
+    if (bar_item->position == SLOT_POPUP
         && (!bar_item->parent
             || !bar_item->parent->popup.drawing
             || (bar->adid
@@ -36,68 +36,33 @@ bool bar_draws_item(struct bar* bar, struct bar_item* bar_item) {
     return true;
 }
 
-static void bar_calculate_popup_anchor_for_bar_item(struct bar* bar, struct bar_item* bar_item) {
+static void bar_calculate_popup_anchor_for_bar_item(struct bar* bar, struct bar_item* bar_item, const struct bar_geometry* geometry) {
   if (bar->adid != popup_get_target_adid(&bar_item->popup)) return;
   struct window* window = bar_item_get_window(bar_item, bar->adid);
 
-  if (!bar_item->popup.overrides_cell_size) {
-    if (g_bar_manager.position == POSITION_LEFT
-        || g_bar_manager.position == POSITION_RIGHT) {
-      bar_item->popup.cell_size = window->frame.size.width;
-    } else {
-      bar_item->popup.cell_size = window->frame.size.height;
-    }
-  }
+  // Geometry resolved by the caller (bar_calculate_bounds) and threaded
+  // through solver + anchor on this path; other entry points (draw,
+  // tooltip, nested popup) resolve their own. This wrapper is the single
+  // cell_size assignment site on the bar popup path (axis-based, HEAD
+  // bar.c behavior), before bounds sizing.
+  CGFloat cell_size = geometry->vertical ? window->frame.size.width
+                                         : window->frame.size.height;
+  if (!bar_item->popup.overrides_cell_size)
+    bar_item->popup.cell_size = (uint32_t)cell_size;
 
-  popup_calculate_bounds(&bar_item->popup, bar);
+  popup_measure_bounds(&bar_item->popup, bar);
 
-  CGPoint anchor = window->origin;
-
-  if (g_bar_manager.position == POSITION_LEFT
-      || g_bar_manager.position == POSITION_RIGHT) {
-    if (bar_item->popup.align == POSITION_CENTER) {
-      anchor.y += (window->frame.size.height
-                   - bar_item->popup.background.bounds.size.height) / 2;
-    } else if (bar_item->popup.align == POSITION_LEFT) {
-      anchor.y -= bar_item->background.padding_left;
-    } else {
-      anchor.y += window->frame.size.height
-                  - bar_item->popup.background.bounds.size.height;
-    }
-    anchor.x += (g_bar_manager.position == POSITION_RIGHT
-                ? (- bar_item->popup.background.bounds.size.width)
-                : window->frame.size.width);
-  } else {
-    if (bar_item->popup.align == POSITION_CENTER) {
-      anchor.x += (window->frame.size.width
-                   - bar_item->popup.background.bounds.size.width) / 2;
-    } else if (bar_item->popup.align == POSITION_LEFT) {
-      anchor.x -= bar_item->background.padding_left;
-    } else {
-      anchor.x += window->frame.size.width
-                  - bar_item->popup.background.bounds.size.width;
-    }
-    anchor.y += (g_bar_manager.position == POSITION_BOTTOM
-                ? (- bar_item->popup.background.bounds.size.height)
-                : window->frame.size.height);
-  }
-  // A tall or wide popup would otherwise run past the display edge and be
-  // unreachable, so keep the whole popup inside the bar's display.
-  CGRect display = display_bounds(bar->did);
-  CGFloat popup_width = bar_item->popup.background.bounds.size.width;
-  CGFloat popup_height = bar_item->popup.background.bounds.size.height;
-
-  if (anchor.y + popup_height > CGRectGetMaxY(display))
-    anchor.y = CGRectGetMaxY(display) - popup_height;
-  if (anchor.y < display.origin.y) anchor.y = display.origin.y;
-
-  if (anchor.x + popup_width > CGRectGetMaxX(display))
-    anchor.x = CGRectGetMaxX(display) - popup_width;
-  if (anchor.x < display.origin.x) anchor.x = display.origin.x;
-
+  CGRect host_frame = { window->origin, window->frame.size };
+  CGPoint anchor = popup_anchor_for_item(bar_item,
+                                         host_frame,
+                                         geometry,
+                                         display_bounds(bar->did),
+                                         bar_item->popup.background.bounds.size,
+                                         bar_item->popup.align                  );
   popup_set_anchor(&bar_item->popup, anchor, bar->adid);
   popup_calculate_bounds(&bar_item->popup, bar);
 }
+
 
 // macOS 27 moved the menu bar into MenuBarAgent, which keeps a transparent
 // window at kCGStatusWindowLevel over the whole menu bar strip while the menu
@@ -111,7 +76,7 @@ static void bar_calculate_popup_anchor_for_bar_item(struct bar* bar, struct bar_
 static uint32_t bar_window_level(struct bar* bar) {
   uint32_t level = bar_manager_window_level(&g_bar_manager, bar);
   if (__builtin_available(macOS 27.0, *)) {
-    if (g_bar_manager.position == POSITION_TOP
+    if (g_bar_manager.position == BAR_SIDE_TOP
         && (int32_t)level <= kCGStatusWindowLevel
         && !SLSIsMenuBarVisibleOnSpace(g_connection, bar->dsid)) {
       level = kCGStatusWindowLevel + 1;
@@ -134,7 +99,7 @@ void bar_order_item_windows(struct bar* bar) {
   int group_count = 0, item_count = 0;
   for (int i = 0; i < g_bar_manager.bar_item_count; i++) {
     struct bar_item* bar_item = g_bar_manager.bar_items[i];
-    if (bar_item->position == POSITION_POPUP) continue;
+    if (bar_item->position == SLOT_POPUP) continue;
 
     struct window* window = bar_item_peek_window(bar_item, bar->adid);
     if (!window) continue;
@@ -215,6 +180,8 @@ void bar_draw(struct bar* bar, bool forced) {
     background_draw(&background, bar->window.surface->context);
   }
 
+  struct bar_geometry geometry = bar_manager_resolve_geometry(&g_bar_manager, bar);
+
   for (int i = 0; i < g_bar_manager.bar_item_count; i++) {
     struct bar_item* bar_item = g_bar_manager.bar_items[i];
     struct window* window = bar_item_peek_window(bar_item, bar->adid);
@@ -240,12 +207,11 @@ void bar_draw(struct bar* bar, bool forced) {
     if (g_bar_manager.bar_needs_update) {
       // background_clip_bar erases along the axis the bar runs on, so a side
       // bar needs the vertical distance from the bar window instead.
-      bool vertical = g_bar_manager.position == POSITION_LEFT
-                      || g_bar_manager.position == POSITION_RIGHT;
-      bar_item_clip_bar(bar_item,
-                        vertical ? window->origin.y - bar->window.origin.y
-                                 : window->origin.x - bar->window.origin.x,
-                        bar                                     );
+      CGFloat dx = geometry.vertical ? 0
+                                      : window->origin.x - bar->window.origin.x;
+      CGFloat dy = geometry.vertical ? window->origin.y - bar->window.origin.y
+                                      : 0;
+      bar_item_clip_bar(bar_item, dx, dy, bar);
     }
 
     bool resized = window_apply_frame(window, forced);
@@ -259,18 +225,19 @@ void bar_draw(struct bar* bar, bool forced) {
     CGContextRef item_context = window->surface->context;
     CGContextClearRect(item_context, window->frame);
 
-    if ((g_bar_manager.position == POSITION_LEFT
-         || g_bar_manager.position == POSITION_RIGHT)
-        && g_bar_manager.label_rotation != 0) {
+    // Popup members are laid out unrotated by the popup grid, and the
+    // rotation origin uses the bar strip, not the popup cell, so only bar
+    // items rotate.
+    if (geometry.rotated && bar_item->position != SLOT_POPUP) {
       // The item is laid out unrotated and then turned around its own centre,
-      // so a label runs along the strip instead of across it.
+      // so a label runs along the strip instead of across it. The cross
+      // offset matches the solver: centred in the strip, shadow included;
+      // the cross inset itself is carried by the stored window origin.
       double length = bar_item_get_length(bar_item, true);
       double height = bar_item_get_height(bar_item);
-      double thickness = g_bar_manager.background.bounds.size.height
-                         - g_bar_manager.background.padding_left
-                         - g_bar_manager.background.padding_right;
-      double origin_x = max(thickness - height, 0.) / 2.
-                        + g_bar_manager.background.padding_left;
+      CGPoint shadow_offsets = bar_item_calculate_shadow_offsets(bar_item);
+      double origin_x = max((geometry.thickness - height) / 2., 0.)
+                        + max(shadow_offsets.x, 0.);
 
       CGContextSaveGState(item_context);
       CGContextTranslateCTM(item_context, window->frame.size.width / 2.,
@@ -296,147 +263,33 @@ void bar_draw(struct bar* bar, bool forced) {
   }
 }
 
-static void bar_calculate_bounds_top_bottom(struct bar* bar) {
-  bool has_notch = workspace_display_notch_height(bar->did) > 0;
-  uint32_t notch_width = has_notch ? g_bar_manager.notch_width : 0;
+static void bar_layout_stack(struct bar* bar, const struct bar_geometry* geometry) {
+  bool vertical = geometry->vertical;
+  int64_t bar_length = vertical ? (int64_t)bar->window.frame.size.height
+                                : (int64_t)bar->window.frame.size.width;
 
   uint32_t center_length = bar_manager_length_for_bar_side(&g_bar_manager,
                                                            bar,
-                                                           POSITION_CENTER);
+                                                           SLOT_CENTER,
+                                                           geometry   );
 
-  int64_t bar_left_first_item_x = max(g_bar_manager.background.padding_left,
-                                       0                                     );
-
-  int64_t bar_right_first_item_x = bar->window.frame.size.width
-                                   -max(g_bar_manager.background.padding_right,
-                                          0                                  );
-
-  int64_t bar_center_first_item_x = (bar->window.frame.size.width
-                                      - center_length) / 2;
-
-  int64_t bar_center_right_first_item_x = (bar->window.frame.size.width
-                                            + notch_width) / 2;
-
-  int64_t bar_center_left_first_item_x = (bar->window.frame.size.width
-                                           - notch_width) / 2;
-
-  int64_t* next_position = NULL;
-  uint32_t y = bar->window.frame.size.height / 2;
-
-  for (int i = 0; i < g_bar_manager.bar_item_count; i++) {
-    struct bar_item* bar_item = g_bar_manager.bar_items[i];
-
-    if (!bar_draws_item(bar, bar_item)
-        || bar_item->type == BAR_COMPONENT_GROUP
-        || bar_item->position == POSITION_POPUP ) {
-      continue;
-    } 
-
-    int64_t bar_item_display_length = bar_item_get_length(bar_item, true);
-    bool rtl = false;
-
-    if (bar_item->position == POSITION_LEFT)
-      next_position = &bar_left_first_item_x;
-    else if (bar_item->position == POSITION_CENTER)
-      next_position = &bar_center_first_item_x;
-    else if (bar_item->position == POSITION_RIGHT)
-      next_position = &bar_right_first_item_x, rtl = true;
-    else if (bar_item->position == POSITION_CENTER_RIGHT)
-      next_position = &bar_center_right_first_item_x;
-    else if (bar_item->position == POSITION_CENTER_LEFT)
-      next_position = &bar_center_left_first_item_x, rtl = true;
-    else continue;
-
-    if (bar_item->position == POSITION_RIGHT
-        || bar_item->position == POSITION_CENTER_LEFT) {
-      *next_position = min(*next_position - bar_item_display_length
-                           - bar_item->background.padding_right,
-                           bar->window.frame.size.width
-                           - bar_item_display_length               );
-    }
-    else {
-      *next_position += max(-*next_position,
-                            bar_item->background.padding_left);
-    }
-
-    bar_item->graph.rtl = rtl;
-
-    CGPoint shadow_offsets = bar_item_calculate_shadow_offsets(bar_item);
-    int64_t bar_item_length = bar_item_calculate_bounds(bar_item,
-                                 bar->window.frame.size.height
-                                 - (g_bar_manager.background.border_width + 1),
-                                 max(shadow_offsets.x, 0),
-                                 y                                           );
-
-    CGRect frame = {{bar->window.origin.x + *next_position
-                    - max(shadow_offsets.x, 0),
-                     bar->window.origin.y                 },
-                    {bar_item_display_length
-                      + shadow_offsets.x
-                      + shadow_offsets.y,
-                     bar->window.frame.size.height}         };
-
-    window_set_frame(bar_item_get_window(bar_item, bar->adid), frame);
-
-    if (bar_item->popup.drawing)
-      bar_calculate_popup_anchor_for_bar_item(bar, bar_item);
-
-    if (bar_item->position == POSITION_RIGHT
-        || bar_item->position == POSITION_CENTER_LEFT) {
-      *next_position += bar_item->has_const_width
-                        ? bar_item_display_length
-                          + bar_item->background.padding_right
-                          - bar_item->custom_width
-                        : (- bar_item->background.padding_left);
-    } else {
-      *next_position += bar_item->has_const_width
-                        ? (int64_t)bar_item->custom_width
-                          - bar_item->background.padding_left
-                        : (bar_item_length
-                           + bar_item->background.padding_right);
-    }
-  }
-
-  for (int i = 0; i < g_bar_manager.bar_item_count; i++) {
-    struct bar_item* bar_item = g_bar_manager.bar_items[i];
-
-    if (bar_item->type != BAR_COMPONENT_GROUP
-        || bar_item->position == POSITION_POPUP
-        || !bar_draws_item(bar, bar_item)) {
-      continue;
-    }
-
-    group_calculate_bounds(bar_item->group, bar, y);
-    window_set_frame(bar_item_get_window(bar_item->group->members[0],
-                                         bar->adid                   ),
-                     bar_item->group->bounds                           );
-
-    if (bar_item->popup.drawing)
-      bar_calculate_popup_anchor_for_bar_item(bar, bar_item);
-  }
-}
-
-static void bar_calculate_bounds_left_right(struct bar* bar) {
-  uint32_t center_length = bar_manager_length_for_bar_side(&g_bar_manager,
-                                                           bar,
-                                                           POSITION_CENTER);
-
-  int64_t bar_left_first_item_y = max(g_bar_manager.background.padding_left,
-                                       0                                     );
-
-  int64_t bar_right_first_item_y = bar->window.frame.size.height
-                                   -max(g_bar_manager.background.padding_right,
-                                          0                                  );
+  int64_t left_first = max(g_bar_manager.background.padding_left, 0);
+  int64_t right_first = bar_length
+                        - max(g_bar_manager.background.padding_right, 0);
+  int64_t center_first = (bar_length - (int64_t)center_length) / 2;
 
   // The notch splits a horizontal bar. A vertical bar has no notch, so both
-  // centre anchors start from the same centred position and differ only in the
-  // direction they grow.
-  int64_t bar_center_first_item_y = (bar->window.frame.size.height
-                                     - center_length) / 2;
-
-  int64_t bar_center_right_first_item_y = bar_center_first_item_y;
-
-  int64_t bar_center_left_first_item_y = bar_center_first_item_y;
+  // centre anchors start from the same centred position and differ only in
+  // the direction they grow.
+  int64_t center_right_first = center_first;
+  int64_t center_left_first = center_first;
+  if (!vertical) {
+    int64_t notch_width = workspace_display_notch_height(bar->did) > 0
+                          ? (int64_t)g_bar_manager.notch_width
+                          : 0;
+    center_right_first = (bar_length + notch_width) / 2;
+    center_left_first = (bar_length - notch_width) / 2;
+  }
 
   int64_t* next_position = NULL;
 
@@ -445,91 +298,98 @@ static void bar_calculate_bounds_left_right(struct bar* bar) {
 
     if (!bar_draws_item(bar, bar_item)
         || bar_item->type == BAR_COMPONENT_GROUP
-        || bar_item->position == POSITION_POPUP ) {
+        || bar_item->position == SLOT_POPUP) {
       continue;
-    } 
-
-    // A rotated item is drawn sideways, so its stack extent is what would
-    // otherwise be its length. The cross extent only ever centres it.
-    bool rotated = g_bar_manager.label_rotation != 0;
-    int64_t bar_item_display_height = 0;
-    int64_t bar_item_display_length = 0;
-    bar_item_side_extents(bar_item, rotated,
-                          &bar_item_display_height,
-                          &bar_item_display_length);
-    int64_t bar_item_content_height = bar_item_get_height(bar_item);
-    uint32_t x =  0;
-    bool rtl = false;
-
-    if (bar_item->position == POSITION_LEFT)
-      next_position = &bar_left_first_item_y;
-    else if (bar_item->position == POSITION_CENTER)
-      next_position = &bar_center_first_item_y;
-    else if (bar_item->position == POSITION_RIGHT)
-      next_position = &bar_right_first_item_y, rtl = true;
-    else if (bar_item->position == POSITION_CENTER_RIGHT)
-      next_position = &bar_center_right_first_item_y;
-    else if (bar_item->position == POSITION_CENTER_LEFT)
-      next_position = &bar_center_left_first_item_y, rtl = true;
-    else continue;
-
-    if (bar_item->position == POSITION_RIGHT
-        || bar_item->position == POSITION_CENTER_LEFT) {
-
-      *next_position = min(*next_position - bar_item_display_height
-                           - bar_item->background.padding_right,
-                           bar->window.frame.size.height
-                           - bar_item_display_height               );
     }
-    else {
+
+    CGFloat along = 0;
+    CGFloat cross = 0;
+    CGFloat advance = 0;
+    bar_manager_item_extent(bar_item, geometry, &along, &cross, &advance);
+
+    int64_t* stack = NULL;
+    bool rtl = false;
+    if (bar_item->position == SLOT_LEFT) stack = &left_first;
+    else if (bar_item->position == SLOT_CENTER) stack = &center_first;
+    else if (bar_item->position == SLOT_RIGHT) stack = &right_first, rtl = true;
+    else if (bar_item->position == SLOT_CENTER_RIGHT) stack = &center_right_first;
+    else if (bar_item->position == SLOT_CENTER_LEFT) stack = &center_left_first, rtl = true;
+    else continue;
+    next_position = stack;
+
+    if (rtl) {
+      *next_position = min(*next_position - (int64_t)along
+                           - bar_item->background.padding_right,
+                           bar_length - (int64_t)along);
+    } else {
       *next_position += max(-*next_position,
-                            bar_item->background.padding_left);
+                            (int64_t)bar_item->background.padding_left);
     }
 
     bar_item->graph.rtl = rtl;
 
     CGPoint shadow_offsets = bar_item_calculate_shadow_offsets(bar_item);
+    CGFloat shadow_x = max(shadow_offsets.x, 0);
 
-    // Across the strip the bar has no separate padding of its own, so left and
-    // right serve as the leading and trailing insets as well as the stack
-    // start, which is what a screen-edge padding means on a side bar.
-    int64_t thickness = g_bar_manager.background.bounds.size.height
-                        - g_bar_manager.background.padding_left
-                        - g_bar_manager.background.padding_right;
-    if (thickness < 0) thickness = 0;
+    CGRect frame;
+    if (vertical) {
+      int64_t content_height = (int64_t)bar_item_get_height(bar_item);
+      CGFloat content_x = max((geometry->thickness - cross) / 2., 0.)
+                          + shadow_x;
+      bar_item_calculate_bounds(bar_item,
+                                (CGFloat)content_height,
+                                content_x,
+                                (CGFloat)content_height / 2.);
 
-    bar_item_calculate_bounds(bar_item,
-                              bar_item_content_height,
-                              (thickness - bar_item_display_length) / 2
-                              + g_bar_manager.background.padding_left
-                              + max(shadow_offsets.x, 0),
-                              bar_item_content_height / 2.);
+      // The shadow is drawn outside the content, so the window has to be wide
+      // enough to hold it or the strip edge clips it. The cross inset is
+      // carried by the window origin; content_x holds centring and shadow.
+      // Centring clamps at >= 0 together with cross_inset/thickness in
+      // bar_manager_resolve_geometry: intentional delta vs HEAD raw negative
+      // padding, prevents negative-origin artifacts with CGFloat bounds.
+      frame = (CGRect) {{bar->window.origin.x + geometry->cross_inset - shadow_x,
+                         bar->window.origin.y + *next_position
+                         - max(-bar_item->y_offset, 0)},
+                        {geometry->thickness + shadow_offsets.x
+                         + shadow_offsets.y,
+                         along + (CGFloat)abs(bar_item->y_offset)}};
+    } else {
+      bar_item_calculate_bounds(bar_item,
+                                bar->window.frame.size.height
+                                - (CGFloat)(g_bar_manager.background.border_width + 1),
+                                shadow_x,
+                                bar->window.frame.size.height / 2);
 
-    // The shadow is drawn outside the content, so the window has to be wide
-    // enough to hold it or the strip edge clips it.
-    CGRect frame = {{bar->window.origin.x + x
-                     - max(shadow_offsets.x, 0),
-                     bar->window.origin.y
-                     + *next_position
-                     + -max(-bar_item->y_offset, 0)},
-                    {thickness
-                     + shadow_offsets.x
-                     + shadow_offsets.y,
-                     bar_item_display_height + abs(bar_item->y_offset)}};
+      frame = (CGRect) {{bar->window.origin.x + *next_position - shadow_x,
+                         bar->window.origin.y},
+                        {along + shadow_offsets.x + shadow_offsets.y,
+                         bar->window.frame.size.height}};
+    }
 
     window_set_frame(bar_item_get_window(bar_item, bar->adid), frame);
 
     if (bar_item->popup.drawing)
-      bar_calculate_popup_anchor_for_bar_item(bar, bar_item);
+      bar_calculate_popup_anchor_for_bar_item(bar, bar_item, geometry);
 
-    // custom_width is the width across the strip on a vertical bar, so it can
-    // never stand in for how much stack the item takes.
-    if (bar_item->position == POSITION_RIGHT
-        || bar_item->position == POSITION_CENTER_LEFT) {
-      *next_position -= bar_item->background.padding_left;
+    // Advance follows HEAD per axis (git show HEAD:src/bar.c top_bottom
+    // const branches ~387-397; left_right advance ~530-533): horizontal
+    // const items step by custom_width (the advance extent) while the frame
+    // above kept display length. Vertical items step by the side_extents
+    // along value, which already honours const width only when custom_width
+    // exceeds content length; that per-axis difference is intentional. RTL
+    // const mirrors LTR: placement subtracted display length, so add it
+    // back minus the advance basis.
+    bool const_along = !vertical && bar_item->has_const_width;
+    if (rtl) {
+      *next_position += const_along
+                        ? (int64_t)along
+                          + bar_item->background.padding_right
+                          - (int64_t)advance
+                        : -(int64_t)bar_item->background.padding_left;
     } else {
-      *next_position += bar_item_display_height
-                        + bar_item->background.padding_right;
+      *next_position += const_along
+                        ? (int64_t)advance - bar_item->background.padding_left
+                        : (int64_t)advance + bar_item->background.padding_right;
     }
   }
 
@@ -537,33 +397,31 @@ static void bar_calculate_bounds_left_right(struct bar* bar) {
     struct bar_item* bar_item = g_bar_manager.bar_items[i];
 
     if (bar_item->type != BAR_COMPONENT_GROUP
-        || bar_item->position == POSITION_POPUP
+        || bar_item->position == SLOT_POPUP
         || !bar_draws_item(bar, bar_item)) {
       continue;
     }
 
-    group_calculate_bounds(bar_item->group,
-                           bar,
-                           g_bar_manager.background.bounds.size.height / 2);
+    uint32_t cross_mid = vertical
+                         ? (uint32_t)(geometry->thickness / 2)
+                         : (uint32_t)(bar->window.frame.size.height / 2);
+    group_calculate_bounds(bar_item->group, bar, cross_mid, geometry->vertical);
     window_set_frame(bar_item_get_window(bar_item->group->members[0],
                                          bar->adid                   ),
                      bar_item->group->bounds                           );
 
     if (bar_item->popup.drawing)
-      bar_calculate_popup_anchor_for_bar_item(bar, bar_item);
+      bar_calculate_popup_anchor_for_bar_item(bar, bar_item, geometry);
   }
 }
 
 void bar_calculate_bounds(struct bar* bar) {
   if (bar->sid < 1 || bar->adid < 1) return;
 
-  if (g_bar_manager.position == POSITION_LEFT
-      || g_bar_manager.position == POSITION_RIGHT) {
-    bar_calculate_bounds_left_right(bar);
-  } else {
-    bar_calculate_bounds_top_bottom(bar);
-  }
+  struct bar_geometry geometry = bar_manager_resolve_geometry(&g_bar_manager, bar);
+  bar_layout_stack(bar, &geometry);
 }
+
 
 static CGRect bar_get_frame(struct bar *bar) {
   bool has_notch = workspace_display_notch_height(bar->did) > 0;
@@ -576,11 +434,11 @@ static CGRect bar_get_frame(struct bar *bar) {
   CGRect bounds = display_bounds(bar->did);
   CGPoint origin = bounds.origin;
 
-  if (g_bar_manager.position == POSITION_LEFT
-      || g_bar_manager.position == POSITION_RIGHT) {
+  if (g_bar_manager.position == BAR_SIDE_LEFT
+      || g_bar_manager.position == BAR_SIDE_RIGHT) {
     bounds.size.height -= 2*g_bar_manager.background.y_offset;
 
-    origin.x += (g_bar_manager.position == POSITION_RIGHT
+    origin.x += (g_bar_manager.position == BAR_SIDE_RIGHT
                  ? (bounds.size.width
                     - g_bar_manager.background.bounds.size.height
                     - g_bar_manager.margin)
@@ -603,9 +461,12 @@ static CGRect bar_get_frame(struct bar *bar) {
     CGPoint origin = bounds.origin;
     origin.x += g_bar_manager.margin;
     // The notch is at the top, so it only shifts the bar that lives there.
-    if (g_bar_manager.position == POSITION_TOP) origin.y += notch_offset;
+    // y_offset moves the content vertically on every bar (README); the top
+    // branch lost it while keeping the doubled offset for a bottom bar.
+    if (g_bar_manager.position == BAR_SIDE_TOP)
+      origin.y += g_bar_manager.background.y_offset + notch_offset;
 
-    if (g_bar_manager.position == POSITION_BOTTOM) {
+    if (g_bar_manager.position == BAR_SIDE_BOTTOM) {
       // The Dock reserves space at the bottom of the display, and a bar there
       // would otherwise sit underneath it.
       int dock_offset = 0;
@@ -624,7 +485,7 @@ static CGRect bar_get_frame(struct bar *bar) {
     }
 
 
-    if (notch_display_height > 0 && g_bar_manager.position == POSITION_TOP) {
+    if (notch_display_height > 0 && g_bar_manager.position == BAR_SIDE_TOP) {
       return (CGRect) {{origin.x, origin.y},
                         {bounds.size.width,
                         g_bar_manager.notch_display_height}};

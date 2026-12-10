@@ -1,6 +1,13 @@
 #include "shapes.h"
 #include "misc/defines.h"
 
+// repeat/gap are uint32_t and feed the draw loop and stride: an
+// unbounded value (INT_MAX from a negative-then-cast token, or a huge
+// number) would freeze drawing or overflow the stride. 4096 copies of a
+// shape is far past any real layout.
+#define SHAPE_REPEAT_MAX 4096
+#define SHAPE_GAP_MAX    4096
+
 #define SHAPE_TYPE                      "type"
 #define SHAPE_ANCHOR                    "anchor"
 #define SHAPE_REPEAT                    "repeat"
@@ -35,23 +42,19 @@ void shapes_destroy(struct shape_list* list) {
 }
 
 void shapes_copy(struct shape_list* list, struct shape_list* source) {
+  if (list == source) return;
   shapes_destroy(list);
   for (uint32_t i = 0; i < source->count; i++) {
     struct shape* shape = shape_create();
     struct shape* src = source->shapes[i];
-    shape->type = src->type;
-    shape->drawing = src->drawing;
-    shape->flow = src->flow;
+    *shape = *src;
+    // bounds are computed state, recomputed by shapes_calculate_bounds:
+    // HEAD's explicit field list (on a zeroed shape_create) left it zero,
+    // so zero it instead of copying the source's stale bounds. Future
+    // pointer fields must be deep-copied here -- audit struct shape
+    // whenever it changes (name is the only pointer field today).
+    memset(&shape->bounds, 0, sizeof(shape->bounds));
     shape->name = src->name ? string_copy(src->name) : NULL;
-    shape->color = src->color;
-    shape->x = src->x;
-    shape->y = src->y;
-    shape->width = src->width;
-    shape->height = src->height;
-    shape->radius = src->radius;
-    shape->repeat = src->repeat;
-    shape->gap = src->gap;
-    shape->anchor = src->anchor;
     list->shapes = realloc(list->shapes, sizeof(struct shape*) * (list->count + 1));
     list->shapes[list->count++] = shape;
   }
@@ -71,14 +74,22 @@ struct shape* shapes_get(struct shape_list* list, const char* name) {
 }
 
 uint32_t shapes_get_length(struct shape_list* list) {
-  uint32_t length = 0;
+  int64_t length = 0;
   for (uint32_t i = 0; i < list->count; i++) {
     struct shape* shape = list->shapes[i];
     if (!shape->drawing || !shape->flow) continue;
-    length += shape->x + shape->repeat * shape->width
-              + (shape->repeat > 1 ? (shape->repeat - 1) * shape->gap : 0);
+    // Signed fields mixed with unsigned ones wrap in uint32; accumulate
+    // in int64 and clamp each contribution at 0 instead.
+    int64_t contribution = (int64_t)shape->x
+                           + (int64_t)shape->repeat * shape->width
+                           + (shape->repeat > 1
+                              ? (int64_t)(shape->repeat - 1) * shape->gap
+                              : 0);
+    if (contribution < 0) contribution = 0;
+    length += contribution;
   }
-  return length;
+  if (length < 0) length = 0;
+  return length > UINT32_MAX ? UINT32_MAX : (uint32_t)length;
 }
 
 void shapes_calculate_bounds(struct shape_list* list,
@@ -88,19 +99,41 @@ void shapes_calculate_bounds(struct shape_list* list,
                              uint32_t content_y,
                              uint32_t content_width,
                              uint32_t canvas_height        ) {
+  // Flow shapes lay out in item order from the icon end, one cursor shared
+  // by all of them (same contribution shapes_get_length measures).
+  // Overlays stay anchored: 'i' icon end, 'e' content right, else content
+  // left, plus their own x.
+  int64_t flow_cursor = icon_end_x;
   for (uint32_t i = 0; i < list->count; i++) {
     struct shape* shape = list->shapes[i];
     if (!shape->drawing) continue;
 
-    uint32_t x = content_x;
-    if (shape->anchor == 'i') x = icon_end_x;
-    else if (shape->anchor == 'e') x = content_right_x;
-
     uint32_t width = shape->width < 0 ? content_width : (uint32_t)shape->width;
     uint32_t height = shape->height < 0 ? canvas_height : (uint32_t)shape->height;
 
-    shape->bounds = CGRectMake((int)x + shape->x,
-                               (int)content_y + shape->y,
+    int64_t x;
+    if (shape->flow) {
+      x = flow_cursor + shape->x;
+      // Same clamp rule as shapes_get_length: a negative contribution
+      // advances the cursor by 0, so placement always matches measured
+      // length.
+      int64_t contribution = (int64_t)shape->x
+                             + (int64_t)shape->repeat * shape->width
+                             + (shape->repeat > 1
+                                ? (int64_t)(shape->repeat - 1) * shape->gap
+                                : 0);
+      if (contribution < 0) contribution = 0;
+      flow_cursor += contribution;
+    } else {
+      x = content_x;
+      if (shape->anchor == 'i') x = icon_end_x;
+      else if (shape->anchor == 'e') x = content_right_x;
+      x += shape->x;
+    }
+    if (x < 0) x = 0;
+
+    shape->bounds = CGRectMake((CGFloat)x,
+                               (CGFloat)((int64_t)content_y + shape->y),
                                width,
                                height                   );
   }
@@ -117,10 +150,13 @@ void shapes_draw(struct shape_list* list, CGContextRef context) {
                              shape->color.b,
                              shape->color.a  );
 
-    uint32_t stride = shape->width + shape->gap;
+    // int64 stride, clamped: width is signed and gap unsigned, so the
+    // uint32 sum wrapped for negative widths.
+    int64_t stride = (int64_t)shape->width + shape->gap;
+    if (stride < 0) stride = 0;
     for (uint32_t r = 0; r < shape->repeat; r++) {
       CGRect bounds = shape->bounds;
-      bounds.origin.x += r * stride;
+      bounds.origin.x += (CGFloat)((int64_t)r * stride);
 
       if (shape->type == SHAPE_ROUND_RECT) {
         CGPathRef path = CGPathCreateWithRoundedRect(bounds,
@@ -194,7 +230,26 @@ bool shapes_parse_sub_domain(struct shape_list* list,
     return false;
   }
 
+  // Validate the property before shapes_get: it creates the named shape
+  // on miss, so an invalid property must not leave a new shape behind.
   struct token property = { pair.value, strlen(pair.value) };
+  bool known_property = token_equals(property, SHAPE_TYPE)
+                        || token_equals(property, PROPERTY_COLOR)
+                        || token_equals(property, PROPERTY_XOFFSET)
+                        || token_equals(property, PROPERTY_YOFFSET)
+                        || token_equals(property, PROPERTY_WIDTH)
+                        || token_equals(property, PROPERTY_HEIGHT)
+                        || token_equals(property, PROPERTY_CORNER_RADIUS)
+                        || token_equals(property, SHAPE_REPEAT)
+                        || token_equals(property, SHAPE_GAP)
+                        || token_equals(property, SHAPE_ANCHOR)
+                        || token_equals(property, PROPERTY_FLOW)
+                        || token_equals(property, PROPERTY_DRAWING);
+  if (!known_property) {
+    respond(rsp, "[!] Shapes: Invalid property '%s'\n", property.text);
+    return false;
+  }
+
   struct shape* shape = shapes_get(list, pair.key);
 
   if (token_equals(property, SHAPE_TYPE)) {
@@ -225,15 +280,36 @@ bool shapes_parse_sub_domain(struct shape_list* list,
     return true;
   } else if (token_equals(property, PROPERTY_CORNER_RADIUS)) {
     struct token token = get_token(&message);
-    shape->radius = token_to_int(token);
+    int radius = token_to_int(token);
+    // radius is uint32_t: reject negatives like repeat above instead of
+    // wrapping to a huge corner radius.
+    if (radius < 0) {
+      respond(rsp, "[!] Shapes: Invalid radius '%s'\n", token.text);
+      return false;
+    }
+    shape->radius = radius;
     return true;
   } else if (token_equals(property, SHAPE_REPEAT)) {
     struct token token = get_token(&message);
-    shape->repeat = token_to_int(token);
+    int repeat = token_to_int(token);
+    // repeat is uint32_t: a negative token would wrap to a huge count and
+    // hang the draw loop. Reject it like the invalid-property path above.
+    if (repeat < 0 || repeat > SHAPE_REPEAT_MAX) {
+      respond(rsp, "[!] Shapes: Invalid repeat '%s'\n", token.text);
+      return false;
+    }
+    shape->repeat = repeat;
     return true;
   } else if (token_equals(property, SHAPE_GAP)) {
     struct token token = get_token(&message);
-    shape->gap = token_to_int(token);
+    int gap = token_to_int(token);
+    // gap is uint32_t: reject negatives like repeat above instead of
+    // wrapping to a huge stride.
+    if (gap < 0 || gap > SHAPE_GAP_MAX) {
+      respond(rsp, "[!] Shapes: Invalid gap '%s'\n", token.text);
+      return false;
+    }
+    shape->gap = gap;
     return true;
   } else if (token_equals(property, SHAPE_ANCHOR)) {
     struct token token = get_token(&message);

@@ -3,17 +3,21 @@
 #include "animation.h"
 
 #include <math.h>
+#include <string.h>
 
 #define RING_CAP_BUTT   'b'
 #define RING_CAP_ROUND  'r'
 #define RING_CAP_SQUARE 's'
-#define RING_MARKER_POSITION_START  's'
-#define RING_MARKER_POSITION_CENTER 'c'
+#define RING_MARKER_PLACEMENT_START  's'
+#define RING_MARKER_PLACEMENT_CENTER 'c'
 
 static const float ring_full_circle = 2.f * M_PI;
 
 static float ring_clamp_value(float value) {
-  if (!isfinite(value)) return 0.f;
+  // Bit-level NaN/infinity test: isfinite may fold under -ffast-math.
+  uint32_t bits;
+  memcpy(&bits, &value, sizeof bits);
+  if ((bits & 0x7fffffffu) >= 0x7f800000u) return 0.f;
   if (value < 0.f) return 0.f;
   if (value > 1.f) return 1.f;
   return value;
@@ -43,16 +47,16 @@ static CGLineCap ring_line_cap(char cap) {
 
 static const char* ring_marker_position_string(char marker_position) {
   switch (marker_position) {
-    case RING_MARKER_POSITION_CENTER: return "center";
-    case RING_MARKER_POSITION_START:
+    case RING_MARKER_PLACEMENT_CENTER: return "center";
+    case RING_MARKER_PLACEMENT_START:
     default: return "start";
   }
 }
 
 static char ring_marker_position_from_token(struct token token) {
-  if (token_equals(token, "start")) return RING_MARKER_POSITION_START;
+  if (token_equals(token, "start")) return RING_MARKER_PLACEMENT_START;
   if (token_equals(token, "center") || token_equals(token, "centre"))
-    return RING_MARKER_POSITION_CENTER;
+    return RING_MARKER_PLACEMENT_CENTER;
 
   return 0;
 }
@@ -147,7 +151,7 @@ void ring_init(struct ring* ring) {
   ring->line_width = 2.f;
   ring->start_angle = 270.f;
   ring->cap = RING_CAP_ROUND;
-  ring->marker_position = RING_MARKER_POSITION_START;
+  ring->marker_position = RING_MARKER_PLACEMENT_START;
   ring->bounds = (CGRect){{0, 0}, {0, 0}};
 
   color_init(&ring->color, 0xffffffff);
@@ -167,23 +171,14 @@ void ring_clear_pointers(struct ring* ring) {
   badge_clear_pointers(&ring->badge);
 }
 
+// Precondition: dest must already be destroyed/cleared (see bar_item_inherit_from_item); ring_copy does not free dest contents, matching text_copy/badge_copy.
 void ring_copy(struct ring* ring, struct ring* source) {
-  ring->enabled = source->enabled;
-  ring->clockwise = source->clockwise;
-  ring->width = source->width;
-  ring->value = source->value;
-  ring->line_width = source->line_width;
-  ring->start_angle = source->start_angle;
-  ring->cap = source->cap;
-  ring->marker_position = source->marker_position;
-  ring->bounds = source->bounds;
-  ring->color = source->color;
-  ring->track_color = source->track_color;
+  if (ring == source) return;
+  *ring = *source;
+  ring_clear_pointers(ring);
 
   text_copy(&ring->marker, &source->marker);
   badge_copy(&ring->badge, &source->badge);
-  image_copy(&ring->marker.background.image,
-             source->marker.background.image.image_ref);
 }
 
 void ring_setup(struct ring* ring, uint32_t width) {
@@ -218,7 +213,7 @@ void ring_calculate_bounds(struct ring* ring, uint32_t x, uint32_t y) {
   CGPoint center = CGPointMake(ring->bounds.origin.x + ring->bounds.size.width / 2.f,
                                ring->bounds.origin.y + ring->bounds.size.height / 2.f);
   CGPoint marker_center;
-  if (ring->marker_position == RING_MARKER_POSITION_CENTER) {
+  if (ring->marker_position == RING_MARKER_PLACEMENT_CENTER) {
     marker_center = center;
   } else {
     float angle = -ring->start_angle * deg_to_rad;
@@ -242,7 +237,7 @@ void ring_draw(struct ring* ring, CGContextRef context) {
                        || (ring->color.a > 0.f && ring->value > 0.f));
   if (!draws_arc) {
     text_draw(&ring->marker, context);
-    text_draw_badge(&ring->marker, context);
+    if (ring->marker.drawing) badge_draw(&ring->marker.badge, context);
     badge_draw(&ring->badge, context);
     return;
   }
@@ -250,7 +245,7 @@ void ring_draw(struct ring* ring, CGContextRef context) {
   float line_width = min(ring->line_width, (float)ring->width);
   if (line_width <= 0.f) {
     text_draw(&ring->marker, context);
-    text_draw_badge(&ring->marker, context);
+    if (ring->marker.drawing) badge_draw(&ring->marker.badge, context);
     badge_draw(&ring->badge, context);
     return;
   }
@@ -293,7 +288,7 @@ void ring_draw(struct ring* ring, CGContextRef context) {
 
   CGContextRestoreGState(context);
   text_draw(&ring->marker, context);
-  text_draw_badge(&ring->marker, context);
+  if (ring->marker.drawing) badge_draw(&ring->marker.badge, context);
   badge_draw(&ring->badge, context);
 }
 
@@ -317,8 +312,7 @@ void ring_serialize(struct ring* ring, char* indent, FILE* rsp) {
                indent, ring_bool_string(ring->clockwise),
                indent, ring_cap_string(ring->cap));
 
-  char deeper_indent[strlen(indent) + 2];
-  snprintf(deeper_indent, strlen(indent) + 2, "%s\t", indent);
+  char* deeper_indent = indent_deeper(indent);
 
   fprintf(rsp, "%s\"marker\": {\n"
                "%s\"position\": \"%s\",\n",
@@ -330,12 +324,74 @@ void ring_serialize(struct ring* ring, char* indent, FILE* rsp) {
   fprintf(rsp, "%s\"badge\": {\n", indent);
   badge_serialize(&ring->badge, deeper_indent, rsp);
   fprintf(rsp, "\n%s}", indent);
+  free(deeper_indent);
 }
 
 void ring_destroy(struct ring* ring) {
   text_destroy(&ring->marker);
   badge_destroy(&ring->badge);
   ring_clear_pointers(ring);
+}
+
+struct ring_subdomain_context {
+  struct ring* ring;
+  bool needs_refresh;
+};
+
+static struct token ring_subdomain_token(const char* property) {
+  return (struct token){ (char*)property, strlen(property) };
+}
+
+static bool ring_subdomain_color(FILE* rsp, const char* property, char* message, void* context) {
+  struct ring_subdomain_context* subdomain_context = context;
+  subdomain_context->needs_refresh = color_parse_sub_domain(&subdomain_context->ring->color,
+                                                            rsp,
+                                                            ring_subdomain_token(property),
+                                                            message                 );
+  return true;
+}
+
+static bool ring_subdomain_track_color(FILE* rsp, const char* property, char* message, void* context) {
+  struct ring_subdomain_context* subdomain_context = context;
+  subdomain_context->needs_refresh = color_parse_sub_domain(&subdomain_context->ring->track_color,
+                                                            rsp,
+                                                            ring_subdomain_token(property),
+                                                            message                   );
+  return true;
+}
+
+static bool ring_subdomain_marker(FILE* rsp, const char* property, char* message, void* context) {
+  struct ring_subdomain_context* subdomain_context = context;
+  struct ring* ring = subdomain_context->ring;
+  struct token entry = ring_subdomain_token(property);
+  char* message_cursor = message;
+  if (token_equals(entry, PROPERTY_ICON)) {
+    subdomain_context->needs_refresh = ring_set_marker_icon(ring, token_to_string(get_token(&message_cursor)));
+  } else if (token_equals(entry, PROPERTY_POSITION)) {
+    struct token token = get_token(&message_cursor);
+    char marker_position = ring_marker_position_from_token(token);
+    if (marker_position == 0) {
+      respond(rsp, "[!] Ring: Invalid marker position '%s'\n", token.text);
+      subdomain_context->needs_refresh = false;
+    } else {
+      subdomain_context->needs_refresh = ring_set_marker_position(ring, marker_position);
+    }
+  } else {
+    subdomain_context->needs_refresh = text_parse_sub_domain(&ring->marker,
+                                                             rsp,
+                                                             entry,
+                                                             message);
+  }
+  return true;
+}
+
+static bool ring_subdomain_badge(FILE* rsp, const char* property, char* message, void* context) {
+  struct ring_subdomain_context* subdomain_context = context;
+  subdomain_context->needs_refresh = badge_parse_sub_domain(&subdomain_context->ring->badge,
+                                                            rsp,
+                                                            ring_subdomain_token(property),
+                                                            message                 );
+  return true;
 }
 
 bool ring_parse_sub_domain(struct ring* ring, FILE* rsp, struct token property, char* message) {
@@ -421,40 +477,32 @@ bool ring_parse_sub_domain(struct ring* ring, FILE* rsp, struct token property, 
     return badge_set_value(&ring->badge, token_to_string(get_token(&message)));
   }
   else {
-    struct key_value_pair key_value_pair = get_key_value_pair(property.text, '.');
-    if (key_value_pair.key && key_value_pair.value) {
-      struct token subdom = { key_value_pair.key, strlen(key_value_pair.key) };
-      struct token entry = { key_value_pair.value, strlen(key_value_pair.value) };
-      if (token_equals(subdom, SUB_DOMAIN_COLOR)) {
-        return color_parse_sub_domain(&ring->color, rsp, entry, message);
+    char* dot = memchr(property.text, '.', property.length);
+    if (dot && dot != property.text + property.length - 1) {
+      struct ring_subdomain_context subdomain_context = { ring, false };
+      const struct subdomain_entry subdomain_table[] = {
+        { SUB_DOMAIN_COLOR,       ring_subdomain_color,       &subdomain_context },
+        { PROPERTY_TRACK_COLOR,   ring_subdomain_track_color, &subdomain_context },
+        { SUB_DOMAIN_MARKER,      ring_subdomain_marker,      &subdomain_context },
+        { SUB_DOMAIN_BADGE,       ring_subdomain_badge,       &subdomain_context },
+      };
+      if (dispatch_subdomain(rsp,
+                             property.text,
+                             message,
+                             subdomain_table,
+                             array_count(subdomain_table))) {
+        return subdomain_context.needs_refresh;
       }
-      else if (token_equals(subdom, PROPERTY_TRACK_COLOR)) {
-        return color_parse_sub_domain(&ring->track_color, rsp, entry, message);
-      }
-      else if (token_equals(subdom, SUB_DOMAIN_MARKER)) {
-        if (token_equals(entry, PROPERTY_ICON)) {
-          return ring_set_marker_icon(ring, token_to_string(get_token(&message)));
-        }
-        if (token_equals(entry, PROPERTY_POSITION)) {
-          struct token token = get_token(&message);
-          char marker_position = ring_marker_position_from_token(token);
-          if (marker_position == 0) {
-            respond(rsp, "[!] Ring: Invalid marker position '%s'\n", token.text);
-            return false;
-          }
-          return ring_set_marker_position(ring, marker_position);
-        }
-        return text_parse_sub_domain(&ring->marker, rsp, entry, message);
-      }
-      else if (token_equals(subdom, SUB_DOMAIN_BADGE)) {
-        return badge_parse_sub_domain(&ring->badge, rsp, entry, message);
-      }
-      else {
-        respond(rsp, "[!] Ring: Invalid subdomain '%s'\n", subdom.text);
-      }
+      respond(rsp,
+              "[!] Ring: Invalid subdomain '%.*s'\n",
+              (int)(dot - property.text),
+              property.text);
     }
     else {
-      respond(rsp, "[!] Ring: Invalid property '%s'\n", property.text);
+      respond(rsp,
+              "[!] Ring: Invalid property '%.*s'\n",
+              (int)(dot ? dot - property.text : property.length),
+              property.text);
     }
   }
 

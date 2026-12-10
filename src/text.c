@@ -1,832 +1,191 @@
 #include "text.h"
+#include "text_markup.h"
 #include "bar_manager.h"
 
-static uint32_t ceil_positive_float_to_uint32(float value) {
-  if (!(value > 0.f)) return 0;
-  if (value >= (float)UINT32_MAX) return UINT32_MAX;
-
-  uint32_t integer = (uint32_t)value;
-  return value > (float)integer ? integer + 1 : integer;
+static CFDictionaryRef text_line_attributes(struct font* font) {
+  const void *keys[] = { kCTFontAttributeName,
+                         kCTForegroundColorFromContextAttributeName };
+  const void *values[] = { font->ct_font, kCFBooleanTrue };
+  return CFDictionaryCreate(NULL,
+                            keys,
+                            values,
+                            array_count(keys),
+                            &kCFTypeDictionaryKeyCallBacks,
+                            &kCFTypeDictionaryValueCallBacks);
 }
 
-#define TEXT_MARKUP_MAX_RUNS 128
+static CFAttributedStringRef text_line_attributed_string(struct font* font, char* string) {
+  if (font->font_changed) {
+    font_create_ctfont(font);
+    font->font_changed = false;
+  }
 
-// Shared tail of both prepare paths: the line must already be set on text.
-static void text_compute_metrics(struct text* text) {
-  text->advance = CTLineGetTypographicBounds(text->line.line,
-                                             &text->line.ascent,
-                                             &text->line.descent,
-                                             NULL                );
+  CFStringRef cf_string = CFStringCreateWithCString(NULL, string, kCFStringEncodingUTF8);
+  if (!cf_string)
+    cf_string = CFStringCreateWithCString(NULL,
+                                          "Warning: Malformed UTF-8 string",
+                                          kCFStringEncodingUTF8             );
+  if (!cf_string) return NULL;
 
-  text->bounds = CTLineGetBoundsWithOptions(text->line.line,
-                                            kCTLineBoundsUseGlyphPathBounds);
+  CFDictionaryRef attributes = text_line_attributes(font);
+  CFAttributedStringRef attr_string = CFAttributedStringCreate(NULL, cf_string, attributes);
 
-  // extra 1px padding for width and height to prevent clipping
-  text->bounds.size.width = (uint32_t) (text->bounds.size.width + 1.5);
-  text->bounds.size.height = (uint32_t) (text->bounds.size.height + 1.5);
-  text->bounds.origin.x = (int32_t) (text->bounds.origin.x + 0.5);
-  text->bounds.origin.y = (int32_t) (text->bounds.origin.y + 0.5);
+  CFRelease(cf_string);
+  CFRelease(attributes);
+  return attr_string;
+}
 
-  text->width = text->bounds.size.width;
+bool text_line_prepare(struct text_line* line, struct font* font, const char* string) {
+  if (line->line) CFRelease(line->line);
+  line->line = NULL;
+  line->ascent = 0;
+  line->descent = 0;
+
+  CFAttributedStringRef attr_string =
+    text_line_attributed_string(font, (char*)string);
+  if (!attr_string) return false;
+
+  line->line = CTLineCreateWithAttributedString(attr_string);
+  CFRelease(attr_string);
+  return line->line != NULL;
+}
+
+void text_line_measure(struct text_line* line,
+                       struct font* font,
+                       CGRect* bounds,
+                       float* width,
+                       float* advance,
+                       const char* string,
+                       bool count_leading_spaces) {
+  double typographical_width = CTLineGetTypographicBounds(line->line,
+                                                          &line->ascent,
+                                                          &line->descent,
+                                                          NULL                );
+  *advance = typographical_width;
+
+  *bounds = CTLineGetBoundsWithOptions(line->line,
+                                       kCTLineBoundsUseGlyphPathBounds);
+
+  bounds->size.width = (uint32_t)(bounds->size.width + 1.5);
+  bounds->size.height = (uint32_t)(bounds->size.height + 1.5);
+  bounds->origin.x = (int32_t)(bounds->origin.x + 0.5);
+  bounds->origin.y = (int32_t)(bounds->origin.y + 0.5);
+
+  *width = font->typographical_width
+           ? (uint32_t)(typographical_width + 0.5)
+           : bounds->size.width;
 
   // Glyph path bounds ignore leading whitespace, but CTLineDraw still
   // advances past it, so count it to keep the label from being clipped.
-  // Markup strings carry escapes, so their offsets are not string offsets.
-  if (!text->markup && text->width > 0) {
+  // Typographic advance already includes it; markup offsets are not
+  // string offsets, so callers pass count_leading_spaces=false there.
+  if (count_leading_spaces && !font->typographical_width && *width > 0 && string) {
     CFIndex leading = 0;
-    while (text->string[leading] == ' ') leading++;
+    while (string[leading] == ' ') leading++;
     if (leading > 0) {
-      text->width += (uint32_t)(CTLineGetOffsetForStringIndex(text->line.line,
-                                                              leading,
-                                                              NULL      )
-                                + 0.5);
+      *width += (uint32_t)(CTLineGetOffsetForStringIndex(line->line,
+                                                         leading,
+                                                         NULL      )
+                           + 0.5);
     }
   }
 }
 
-// Builds the line from a string containing ANSI SGR color escapes:
-// ESC[38;2;r;g;bm sets the color (the 4-parameter form ESC[38;2;a;r;g;bm
-// carries alpha), ESC[0m or ESC[39m resets to the line's own color. Escapes
-// never reach the rendered string. Runs are baked at prepare time, so later
-// animations of the line's base color do not retroact on marked-up ranges.
-static void text_prepare_line_markup(struct text* text) {
-  if (text->font.font_changed) {
-    font_create_ctfont(&text->font);
-    text->font.font_changed = false;
-  }
-
-  CFMutableStringRef string = CFStringCreateMutable(NULL, 0);
-  CGColorRef run_color[TEXT_MARKUP_MAX_RUNS];
-  CFIndex run_offset[TEXT_MARKUP_MAX_RUNS];
-  int run_count = 0;
-
-  CGColorSpaceRef color_space = CGColorSpaceCreateDeviceRGB();
-  struct color current = text->color;
-  CGFloat components[4] = { current.r, current.g, current.b, current.a };
-  run_color[run_count] = CGColorCreate(color_space, components);
-  run_offset[run_count] = 0;
-  run_count++;
-
-  const unsigned char* p = (const unsigned char*)text->string;
-  while (*p) {
-    if (p[0] == 0x1b && p[1] == '[') {
-      const unsigned char* q = p + 2;
-      int params[16];
-      int nparams = 0;
-      while (nparams < 16 && *q && *q != 'm') {
-        int value = 0;
-        bool digits = false;
-        while (*q >= '0' && *q <= '9') {
-          value = value * 10 + (*q - '0');
-          digits = true;
-          q++;
-        }
-        params[nparams++] = digits ? value : 0;
-        if (*q == ';') q++;
-        else break;
-      }
-
-      if (*q == 'm') {
-        int i = 0;
-        while (i < nparams) {
-          if (params[i] == 0 || params[i] == 39) {
-            current = text->color;
-            i += 1;
-          } else if (params[i] == 38 && i + 1 < nparams && params[i + 1] == 2) {
-            int remaining = nparams - i - 2;
-            if (remaining >= 4) {
-              color_init(&current, ((uint32_t)params[i + 2] & 0xff) << 24
-                                   | ((uint32_t)params[i + 3] & 0xff) << 16
-                                   | ((uint32_t)params[i + 4] & 0xff) << 8
-                                   | ((uint32_t)params[i + 5] & 0xff));
-              i += 6;
-            } else if (remaining == 3) {
-              color_init(&current, 0xff000000u
-                                   | ((uint32_t)params[i + 2] & 0xff) << 16
-                                   | ((uint32_t)params[i + 3] & 0xff) << 8
-                                   | ((uint32_t)params[i + 4] & 0xff));
-              i += 5;
-            } else break;
-          } else i += 1;
-        }
-
-        if (run_count < TEXT_MARKUP_MAX_RUNS) {
-          struct color c = current;
-          CGFloat comps[4] = { c.r, c.g, c.b, c.a };
-          run_color[run_count] = CGColorCreate(color_space, comps);
-          run_offset[run_count] = CFStringGetLength(string);
-          run_count++;
-        }
-        p = (const unsigned char*)(q + 1);
-        continue;
-      }
-    }
-
-    int char_len = 1;
-    while ((p[char_len] & 0xC0) == 0x80) char_len++;
-    CFStringRef chunk = CFStringCreateWithBytes(NULL, p, char_len,
-                                                kCFStringEncodingUTF8, false);
-    CFStringAppend(string, chunk);
-    CFRelease(chunk);
-    p += char_len;
-  }
-
-  CFIndex total = CFStringGetLength(string);
-  CFMutableAttributedStringRef attr_string = CFAttributedStringCreateMutable(NULL, total);
-  CFAttributedStringReplaceString(attr_string, CFRangeMake(0, 0), string);
-
-  for (int i = 0; i < run_count; i++) {
-    CFIndex end = (i + 1 < run_count) ? run_offset[i + 1] : total;
-    if (end <= run_offset[i]) continue;
-    CFRange range = CFRangeMake(run_offset[i], end - run_offset[i]);
-    CFAttributedStringSetAttribute(attr_string, range,
-                                   kCTFontAttributeName, text->font.ct_font);
-    CFAttributedStringSetAttribute(attr_string, range,
-                                   kCTForegroundColorAttributeName, run_color[i]);
-  }
-
-  text->line.line = CTLineCreateWithAttributedString(attr_string);
-  text_compute_metrics(text);
-
-  for (int i = 0; i < run_count; i++) CFRelease(run_color[i]);
-  CGColorSpaceRelease(color_space);
-  CFRelease(string);
-  CFRelease(attr_string);
+// Shared tail of both prepare paths: the line must already be set on text.
+static void text_compute_metrics(struct text* text) {
+  text_line_measure(&text->line, &text->font, &text->bounds, &text->width,
+                    &text->advance, text->string, !text->markup);
 }
 
-static void text_calculate_truncated_width(struct text* text, CFDictionaryRef attributes) {
+static void text_calculate_truncated_width(struct text* text) {
   // max_chars operates on the raw string, escapes would leak into the
   // truncated copy: not supported together with markup.
-  if (text->max_chars > 0 && !text->markup) {
-    uint32_t len = strlen(text->string) + 4;
-    char buffer[len];
-    memset(buffer, 0, len);
+  if (text->max_chars == 0 || text->markup) return;
 
-    char* read = text->string;
-    char* write = buffer;
-    uint32_t counter = 0;
-    while (*read) {
-      if ((*read & 0xC0) != 0x80) counter++; 
-      if (counter > text->max_chars) {
-        break;
-      }
-      *write++ = *read++;
-    }
+  uint32_t len = strlen(text->string) + 4;
+  char buffer[len];
+  memset(buffer, 0, len);
 
-    CFStringRef string = CFStringCreateWithCString(NULL,
-                                                   buffer,
-                                                   kCFStringEncodingUTF8);
-
-    if (string) {
-      CFAttributedStringRef attr_string = CFAttributedStringCreate(NULL,
-                                                                   string,
-                                                                   attributes);
-
-      CTLineRef line = CTLineCreateWithAttributedString(attr_string);
-
-      CGRect bounds = CTLineGetBoundsWithOptions(line,
-                                              kCTLineBoundsUseGlyphPathBounds);
-      text->width = (uint32_t)(bounds.size.width + 1.5);
-      CFRelease(attr_string);
-      CFRelease(line);
-      CFRelease(string);
-    }
+  char* read = text->string;
+  char* write = buffer;
+  uint32_t counter = 0;
+  while (*read) {
+    if ((*read & 0xC0) != 0x80) counter++;
+    if (counter > text->max_chars) break;
+    *write++ = *read++;
   }
-}
-
-static void text_prepare_line(struct text* text) {
-  const void *keys[] = { kCTFontAttributeName,
-                         kCTForegroundColorFromContextAttributeName };
-
-  if (text->markup) {
-    text_prepare_line_markup(text);
-    return;
-  }
-
-  if (text->font.font_changed) {
-    font_create_ctfont(&text->font);
-    text->font.font_changed = false;
-  }
-  const void *values[] = { text->font.ct_font, kCFBooleanTrue };
-  CFDictionaryRef attributes = CFDictionaryCreate(NULL,
-                                                  keys,
-                                                  values,
-                                                  array_count(keys),
-                                                  &kCFTypeDictionaryKeyCallBacks,
-                                                  &kCFTypeDictionaryValueCallBacks);
 
   CFStringRef string = CFStringCreateWithCString(NULL,
-                                                 text->string,
+                                                 buffer,
                                                  kCFStringEncodingUTF8);
+  if (!string) return;
 
-  if (!string) string = CFStringCreateWithCString(NULL,
-                                          "Warning: Malformed UTF-8 string",
-                                          kCFStringEncodingUTF8             );
-
+  CFDictionaryRef attributes = text_line_attributes(&text->font);
   CFAttributedStringRef attr_string = CFAttributedStringCreate(NULL,
                                                                string,
                                                                attributes);
+  CTLineRef line = CTLineCreateWithAttributedString(attr_string);
 
-  text->line.line = CTLineCreateWithAttributedString(attr_string);
+  // Same measurement policy as the full line: typographical_width and
+  // leading-space compensation apply to the truncated copy too.
+  struct text_line measured = { line, 0, 0 };
+  CGRect bounds;
+  float width;
+  float advance;
+  text_line_measure(&measured, &text->font, &bounds, &width, &advance,
+                    buffer, true);
+  text->width = width;
+
+  CFRelease(line);
+  CFRelease(attr_string);
+  CFRelease(attributes);
+  CFRelease(string);
+}
+
+static void text_prepare_line(struct text* text) {
+  if (text->font.font_changed) {
+    font_create_ctfont(&text->font);
+    text->font.font_changed = false;
+  }
+
+  if (text->markup) {
+    CFAttributedStringRef attr_string =
+      text_markup_create_attributed_string(text);
+    if (!attr_string) {
+      text->line.ascent = 0;
+      text->line.descent = 0;
+      text->bounds = CGRectZero;
+      text->width = 0.f;
+      text->advance = 0.f;
+      return;
+    }
+
+    text->line.line = CTLineCreateWithAttributedString(attr_string);
+    CFRelease(attr_string);
+
+    if (!text->line.line) {
+      text->line.ascent = 0;
+      text->line.descent = 0;
+      text->bounds = CGRectZero;
+      text->width = 0.f;
+      text->advance = 0.f;
+      return;
+    }
+  } else if (!text_line_prepare(&text->line, &text->font, text->string)) {
+    // Helper already zeroed ascent/descent; mirror its failure state here.
+    text->bounds = CGRectZero;
+    text->width = 0.f;
+    text->advance = 0.f;
+    return;
+  }
 
   text_compute_metrics(text);
-
-  CFRelease(string);
-  CFRelease(attr_string);
-
-  text_calculate_truncated_width(text, attributes);
-  CFRelease(attributes);
+  text_calculate_truncated_width(text);
 }
 
 static void text_destroy_line(struct text* text) {
   if (text->line.line) CFRelease(text->line.line);
   text->line.line = NULL;
-}
-
-static void badge_destroy_line(struct badge* badge) {
-  if (badge->line.line) CFRelease(badge->line.line);
-  badge->line.line = NULL;
-}
-
-static void badge_reset_line_geometry(struct badge* badge) {
-  badge->line.ascent = 0;
-  badge->line.descent = 0;
-  badge->bounds = CGRectZero;
-  badge->width = 0.f;
-  badge->advance = 0.f;
-}
-
-static void badge_prepare_line(struct badge* badge) {
-  const void *keys[] = { kCTFontAttributeName,
-                         kCTForegroundColorFromContextAttributeName };
-
-  if (badge->font.font_changed) {
-    font_create_ctfont(&badge->font);
-    badge->font.font_changed = false;
-  }
-  const void *values[] = { badge->font.ct_font, kCFBooleanTrue };
-  CFDictionaryRef attributes = CFDictionaryCreate(NULL,
-                                                  keys,
-                                                  values,
-                                                  array_count(keys),
-                                                  &kCFTypeDictionaryKeyCallBacks,
-                                                  &kCFTypeDictionaryValueCallBacks);
-
-  CFStringRef string = CFStringCreateWithCString(NULL,
-                                                 badge->string,
-                                                 kCFStringEncodingUTF8);
-
-  if (!string) string = CFStringCreateWithCString(NULL,
-                                          "Warning: Malformed UTF-8 string",
-                                          kCFStringEncodingUTF8             );
-
-  if (!string) {
-    badge_reset_line_geometry(badge);
-    CFRelease(attributes);
-    return;
-  }
-
-  CFAttributedStringRef attr_string = CFAttributedStringCreate(NULL,
-                                                               string,
-                                                               attributes);
-
-  if (!attr_string) {
-    badge_reset_line_geometry(badge);
-    if (string) CFRelease(string);
-    CFRelease(attributes);
-    return;
-  }
-
-  badge->line.line = CTLineCreateWithAttributedString(attr_string);
-
-  if (!badge->line.line) {
-    badge_reset_line_geometry(badge);
-    CFRelease(string);
-    CFRelease(attr_string);
-    CFRelease(attributes);
-    return;
-  }
-
-  badge->advance = CTLineGetTypographicBounds(badge->line.line,
-                                              &badge->line.ascent,
-                                              &badge->line.descent,
-                                              NULL                );
-
-  badge->bounds = CTLineGetBoundsWithOptions(badge->line.line,
-                                             kCTLineBoundsUseGlyphPathBounds);
-
-  badge->bounds.size.width = (uint32_t)(badge->bounds.size.width + 1.5);
-  badge->bounds.size.height = (uint32_t)(badge->bounds.size.height + 1.5);
-  badge->bounds.origin.x = (int32_t)(badge->bounds.origin.x + 0.5);
-  badge->bounds.origin.y = (int32_t)(badge->bounds.origin.y + 0.5);
-
-  badge->width = badge->bounds.size.width;
-
-  CFRelease(string);
-  CFRelease(attr_string);
-  CFRelease(attributes);
-}
-
-static bool badge_set_string(struct badge* badge, char* string, bool forced) {
-  if (!string) return false;
-  if (!forced && badge->string && strcmp(badge->string, string) == 0) {
-    if (string != badge->string) free(string);
-    return false;
-  }
-
-  if (badge->line.line) badge_destroy_line(badge);
-  if (string != badge->string && badge->string) free(badge->string);
-  badge->string = string;
-  badge_prepare_line(badge);
-  return true;
-}
-bool badge_set_value(struct badge* badge, char* string) {
-  if (!string) return false;
-
-  bool drawing = string[0] != '\0';
-  bool changed = badge->drawing != drawing;
-  badge->drawing = drawing;
-  return badge_set_string(badge, string, false) || changed;
-}
-
-
-static bool badge_set_font(struct badge* badge, char* font_string, bool forced) {
-  return font_set(&badge->font, font_string, forced);
-}
-
-static bool badge_set_color(struct badge* badge, uint32_t color) {
-  return color_set_hex(&badge->color, color);
-}
-
-static bool badge_set_xoffset(struct badge* badge, int offset) {
-  if (badge->x_offset == offset) return false;
-  badge->x_offset = offset;
-  return true;
-}
-
-static bool badge_set_yoffset(struct badge* badge, int offset) {
-  if (badge->y_offset == offset) return false;
-  badge->y_offset = offset;
-  return true;
-}
-
-static bool badge_set_text_xoffset(struct badge* badge, int offset) {
-  if (badge->text_x_offset == offset) return false;
-  badge->text_x_offset = offset;
-  return true;
-}
-
-static bool badge_set_text_yoffset(struct badge* badge, int offset) {
-  if (badge->text_y_offset == offset) return false;
-  badge->text_y_offset = offset;
-  return true;
-}
-
-static bool badge_set_width(struct badge* badge, int width) {
-  if (width < 0) {
-    bool prev = badge->has_const_width;
-    badge->has_const_width = false;
-    return prev != badge->has_const_width;
-  }
-
-  if (badge->custom_width == width && badge->has_const_width) return false;
-  badge->custom_width = width;
-  badge->has_const_width = true;
-  return true;
-}
-
-static bool badge_set_anchor(struct badge* badge, enum badge_anchor anchor) {
-  if (badge->anchor == anchor) return false;
-  badge->anchor = anchor;
-  return true;
-}
-
-static CGFloat badge_get_text_width(struct badge* badge) {
-  if (badge->font.font_changed)
-    badge_set_string(badge, badge->string, true);
-
-  return badge->advance_centering ? badge->advance : badge->width;
-}
-
-static uint32_t badge_get_natural_box_width(struct badge* badge) {
-  CGFloat width = badge_get_text_width(badge);
-  if (badge->background.enabled && badge->background.image.enabled) {
-    CGSize image_size = image_get_size(&badge->background.image);
-    if (image_size.width > width)
-      width = image_size.width;
-  }
-
-  return ceil_positive_float_to_uint32(width);
-}
-
-static uint32_t badge_get_box_width(struct badge* badge) {
-  return badge->has_const_width
-         ? badge->custom_width
-         : badge_get_natural_box_width(badge);
-}
-
-static const char* badge_anchor_to_string(enum badge_anchor anchor) {
-  switch (anchor) {
-    case BADGE_ANCHOR_TOP_LEFT: return "top_left";
-    case BADGE_ANCHOR_TOP_CENTER: return "top_center";
-    case BADGE_ANCHOR_TOP_RIGHT: return "top_right";
-    case BADGE_ANCHOR_CENTER_LEFT: return "center_left";
-    case BADGE_ANCHOR_CENTER: return "center";
-    case BADGE_ANCHOR_CENTER_RIGHT: return "center_right";
-    case BADGE_ANCHOR_BOTTOM_LEFT: return "bottom_left";
-    case BADGE_ANCHOR_BOTTOM_CENTER: return "bottom_center";
-    case BADGE_ANCHOR_BOTTOM_RIGHT: return "bottom_right";
-    default: return "invalid";
-  }
-}
-
-static bool badge_parse_anchor(struct token token, enum badge_anchor* anchor) {
-  if (token_equals(token, "top_left")) {
-    *anchor = BADGE_ANCHOR_TOP_LEFT;
-    return true;
-  } else if (token_equals(token, "top_center") || token_equals(token, "top_centre")) {
-    *anchor = BADGE_ANCHOR_TOP_CENTER;
-    return true;
-  } else if (token_equals(token, "top_right")) {
-    *anchor = BADGE_ANCHOR_TOP_RIGHT;
-    return true;
-  } else if (token_equals(token, "center_left") || token_equals(token, "centre_left") || token_equals(token, "left_center") || token_equals(token, "left_centre")) {
-    *anchor = BADGE_ANCHOR_CENTER_LEFT;
-    return true;
-  } else if (token_equals(token, "center") || token_equals(token, "centre")) {
-    *anchor = BADGE_ANCHOR_CENTER;
-    return true;
-  } else if (token_equals(token, "center_right") || token_equals(token, "centre_right") || token_equals(token, "right_center") || token_equals(token, "right_centre")) {
-    *anchor = BADGE_ANCHOR_CENTER_RIGHT;
-    return true;
-  } else if (token_equals(token, "bottom_left")) {
-    *anchor = BADGE_ANCHOR_BOTTOM_LEFT;
-    return true;
-  } else if (token_equals(token, "bottom_center") || token_equals(token, "bottom_centre")) {
-    *anchor = BADGE_ANCHOR_BOTTOM_CENTER;
-    return true;
-  } else if (token_equals(token, "bottom_right")) {
-    *anchor = BADGE_ANCHOR_BOTTOM_RIGHT;
-    return true;
-  }
-
-  return false;
-}
-
-void badge_init(struct badge* badge) {
-  memset(badge, 0, sizeof(struct badge));
-
-  badge->drawing = false;
-  badge->has_const_width = false;
-  badge->advance_centering = false;
-  badge->align = POSITION_CENTER;
-  badge->x_offset = 0;
-  badge->y_offset = 0;
-  badge->text_x_offset = 0;
-  badge->text_y_offset = 0;
-  badge->custom_width = 0;
-  badge->width = 0.f;
-  badge->advance = 0.f;
-  badge->anchor = BADGE_ANCHOR_BOTTOM_RIGHT;
-
-  font_init(&badge->font);
-  color_init(&badge->color, 0xffffffff);
-  background_init(&badge->background);
-
-  badge->string = NULL;
-  badge_set_string(badge, string_copy(""), true);
-}
-
-void badge_clear_pointers(struct badge* badge) {
-  badge->string = NULL;
-  badge->line.line = NULL;
-  font_clear_pointers(&badge->font);
-  background_clear_pointers(&badge->background);
-}
-
-void badge_copy(struct badge* badge, struct badge* source) {
-  badge->drawing = source->drawing;
-  badge->has_const_width = source->has_const_width;
-  badge->advance_centering = source->advance_centering;
-  badge->align = source->align;
-  badge->x_offset = source->x_offset;
-  badge->y_offset = source->y_offset;
-  badge->text_x_offset = source->text_x_offset;
-  badge->text_y_offset = source->text_y_offset;
-  badge->custom_width = source->custom_width;
-  badge->advance = source->advance;
-  badge->anchor = source->anchor;
-
-  font_set_family(&badge->font, string_copy(source->font.family), true);
-  font_set_style(&badge->font, string_copy(source->font.style), true);
-  font_set_size(&badge->font, source->font.size);
-  if (badge->font.features) {
-    free(badge->font.features);
-    badge->font.features = NULL;
-  }
-  if (source->font.features) {
-    badge->font.features = string_copy(source->font.features);
-    badge->font.font_changed = true;
-  }
-  badge_set_string(badge, string_copy(source->string), true);
-  color_set_hex(&badge->color, source->color.hex);
-  badge->background = source->background;
-  background_clear_pointers(&badge->background);
-  image_copy(&badge->background.image, source->background.image.image_ref);
-}
-
-void badge_calculate_bounds(struct badge* badge, CGRect parent) {
-  if (!badge->drawing) return;
-
-  uint32_t box_width = badge_get_box_width(badge);
-  CGFloat text_width = badge_get_text_width(badge);
-  uint32_t box_height = badge->background.overrides_height
-                        ? badge->background.bounds.size.height
-                        : badge->bounds.size.height;
-  if (!badge->background.overrides_height
-      && badge->background.enabled
-      && badge->background.image.enabled) {
-    CGSize image_size = image_get_size(&badge->background.image);
-    if (image_size.height > box_height)
-      box_height = image_size.height;
-  }
-  CGRect box = {{0, 0}, {box_width, box_height}};
-
-  switch (badge->anchor) {
-    case BADGE_ANCHOR_TOP_LEFT:
-      box.origin.x = CGRectGetMinX(parent);
-      box.origin.y = CGRectGetMaxY(parent) - box.size.height;
-      break;
-    case BADGE_ANCHOR_TOP_CENTER:
-      box.origin.x = CGRectGetMidX(parent) - box.size.width / 2.f;
-      box.origin.y = CGRectGetMaxY(parent) - box.size.height;
-      break;
-    case BADGE_ANCHOR_TOP_RIGHT:
-      box.origin.x = CGRectGetMaxX(parent) - box.size.width;
-      box.origin.y = CGRectGetMaxY(parent) - box.size.height;
-      break;
-    case BADGE_ANCHOR_CENTER_LEFT:
-      box.origin.x = CGRectGetMinX(parent);
-      box.origin.y = CGRectGetMidY(parent) - box.size.height / 2.f;
-      break;
-    case BADGE_ANCHOR_CENTER:
-      box.origin.x = CGRectGetMidX(parent) - box.size.width / 2.f;
-      box.origin.y = CGRectGetMidY(parent) - box.size.height / 2.f;
-      break;
-    case BADGE_ANCHOR_CENTER_RIGHT:
-      box.origin.x = CGRectGetMaxX(parent) - box.size.width;
-      box.origin.y = CGRectGetMidY(parent) - box.size.height / 2.f;
-      break;
-    case BADGE_ANCHOR_BOTTOM_LEFT:
-      box.origin.x = CGRectGetMinX(parent);
-      box.origin.y = CGRectGetMinY(parent);
-      break;
-    case BADGE_ANCHOR_BOTTOM_CENTER:
-      box.origin.x = CGRectGetMidX(parent) - box.size.width / 2.f;
-      box.origin.y = CGRectGetMinY(parent);
-      break;
-    case BADGE_ANCHOR_BOTTOM_RIGHT:
-      box.origin.x = CGRectGetMaxX(parent) - box.size.width;
-      box.origin.y = CGRectGetMinY(parent);
-      break;
-  }
-
-  box.origin.x += badge->x_offset;
-  box.origin.y += badge->y_offset;
-
-  if (badge->advance_centering) {
-    if (badge->align == POSITION_CENTER) {
-      badge->bounds.origin.x = box.origin.x
-                               + ((CGFloat)box_width - text_width) / 2.f;
-    } else if (badge->align == POSITION_RIGHT) {
-      badge->bounds.origin.x = box.origin.x
-                               + (CGFloat)box_width - text_width;
-    } else {
-      badge->bounds.origin.x = box.origin.x;
-    }
-  } else if (badge->align == POSITION_CENTER) {
-    badge->bounds.origin.x = box.origin.x
-                             + (CGFloat)((int)box_width - (int)text_width) / 2.f;
-  } else if (badge->align == POSITION_RIGHT) {
-    badge->bounds.origin.x = box.origin.x
-                             + (int)box_width - (int)text_width;
-  } else {
-    badge->bounds.origin.x = box.origin.x;
-  }
-  badge->bounds.origin.x += badge->text_x_offset;
-
-  badge->bounds.origin.y = CGRectGetMidY(box)
-                           - ((badge->line.ascent
-                               - badge->line.descent) / 2);
-  badge->bounds.origin.y += badge->text_y_offset;
-
-  if (badge->background.enabled)
-    background_calculate_bounds(&badge->background,
-                                box.origin.x,
-                                CGRectGetMidY(box),
-                                box.size.width,
-                                box.size.height);
-}
-
-void badge_draw(struct badge* badge, CGContextRef context) {
-  if (!badge->drawing) return;
-  if (badge->font.font_changed)
-    badge_set_string(badge, badge->string, true);
-  if (badge->background.enabled)
-    background_draw(&badge->background, context);
-  if (!badge->line.line) return;
-
-  CGContextSaveGState(context);
-  CGContextSetRGBFillColor(context,
-                           badge->color.r,
-                           badge->color.g,
-                           badge->color.b,
-                           badge->color.a);
-  CGContextSetTextPosition(context,
-                           badge->bounds.origin.x,
-                           badge->bounds.origin.y);
-  CTLineDraw(badge->line.line, context);
-  CGContextRestoreGState(context);
-}
-
-void badge_destroy(struct badge* badge) {
-  background_destroy(&badge->background);
-  font_destroy(&badge->font);
-
-  if (badge->string) free(badge->string);
-  badge_destroy_line(badge);
-  badge_clear_pointers(badge);
-}
-
-void badge_serialize(struct badge* badge, char* indent, FILE* rsp) {
-  char align[32] = { 0 };
-  switch (badge->align) {
-    case POSITION_LEFT:
-      snprintf(align, 32, "left");
-      break;
-    case POSITION_RIGHT:
-      snprintf(align, 32, "right");
-      break;
-    case POSITION_CENTER:
-      snprintf(align, 32, "center");
-      break;
-    default:
-      snprintf(align, 32, "invalid");
-      break;
-  }
-
-  char* escaped_string = escape_string(badge->string);
-  fprintf(rsp, "%s\"value\": \"%s\",\n"
-               "%s\"drawing\": \"%s\",\n"
-               "%s\"color\": \"0x%x\",\n"
-               "%s\"x_offset\": %d,\n"
-               "%s\"y_offset\": %d,\n"
-               "%s\"font\": \"%s:%s:%.2f\",\n"
-               "%s\"width\": %d,\n"
-               "%s\"align\": \"%s\",\n"
-               "%s\"anchor\": \"%s\",\n"
-               "%s\"text\": {\n"
-               "%s\t\"x_offset\": %d,\n"
-               "%s\t\"y_offset\": %d\n"
-               "%s},\n"
-               "%s\"background\": {\n",
-               indent, escaped_string ? escaped_string : "",
-               indent, format_bool(badge->drawing),
-               indent, badge->color.hex,
-               indent, badge->x_offset,
-               indent, badge->y_offset,
-               indent, badge->font.family, badge->font.style, badge->font.size,
-               indent, badge->has_const_width ? badge->custom_width : -1,
-               indent, align,
-               indent, badge_anchor_to_string(badge->anchor),
-               indent,
-               indent, badge->text_x_offset,
-               indent, badge->text_y_offset,
-               indent,
-               indent);
-
-  if (escaped_string) free(escaped_string);
-
-  char deeper_indent[strlen(indent) + 2];
-  snprintf(deeper_indent, strlen(indent) + 2, "%s\t", indent);
-  background_serialize(&badge->background, deeper_indent, rsp, true);
-  fprintf(rsp, "\n%s}", indent);
-}
-
-bool badge_parse_sub_domain(struct badge* badge, FILE* rsp, struct token property, char* message) {
-  bool needs_refresh = false;
-  if (token_equals(property, PROPERTY_STRING)) {
-    return badge_set_string(badge, token_to_string(get_token(&message)), false);
-  } else if (token_equals(property, PROPERTY_VALUE)) {
-    return badge_set_value(badge, token_to_string(get_token(&message)));
-  } else if (token_equals(property, PROPERTY_DRAWING)) {
-    bool prev = badge->drawing;
-    badge->drawing = evaluate_boolean_state(get_token(&message), badge->drawing);
-    return prev != badge->drawing;
-  } else if (token_equals(property, PROPERTY_FONT)) {
-    needs_refresh = badge_set_font(badge, string_copy(message), false);
-  } else if (token_equals(property, PROPERTY_COLOR)) {
-    struct token token = get_token(&message);
-    ANIMATE_BYTES(badge_set_color,
-                  badge,
-                  badge->color.hex,
-                  token_to_int(token));
-  } else if (token_equals(property, PROPERTY_XOFFSET)) {
-    struct token token = get_token(&message);
-    ANIMATE(badge_set_xoffset,
-            badge,
-            badge->x_offset,
-            token_to_int(token));
-  } else if (token_equals(property, PROPERTY_YOFFSET)) {
-    struct token token = get_token(&message);
-    ANIMATE(badge_set_yoffset,
-            badge,
-            badge->y_offset,
-            token_to_int(token));
-  } else if (token_equals(property, PROPERTY_WIDTH)) {
-    struct token token = get_token(&message);
-    if (token_equals(token, ARGUMENT_DYNAMIC)) {
-      ANIMATE(badge_set_width,
-              badge,
-              badge->custom_width,
-              badge_get_natural_box_width(badge));
-
-      struct animation* animation = animation_create();
-      animation_setup(animation,
-                      badge,
-                      (bool (*)(void*, int))&badge_set_width,
-                      badge->custom_width,
-                      -1,
-                      0,
-                      INTERP_FUNCTION_LINEAR               );
-      animator_add(&g_bar_manager.animator, animation);
-    }
-    else {
-      ANIMATE(badge_set_width,
-              badge,
-              badge_get_box_width(badge),
-              token_to_int(token));
-    }
-  } else if (token_equals(property, PROPERTY_ALIGN)) {
-    char prev = badge->align;
-    badge->align = get_token(&message).text[0];
-    return prev != badge->align;
-  } else if (token_equals(property, PROPERTY_ANCHOR)) {
-    struct token token = get_token(&message);
-    enum badge_anchor anchor;
-    if (!badge_parse_anchor(token, &anchor)) {
-      respond(rsp,
-              "[!] Badge: Invalid anchor '%.*s' "
-              "(expected top_left|top_center|top_right|center_left|center|center_right|bottom_left|bottom_center|bottom_right)\n",
-              token.length,
-              token.text);
-      return false;
-    }
-    needs_refresh = badge_set_anchor(badge, anchor);
-  } else {
-    struct key_value_pair key_value_pair = get_key_value_pair(property.text,
-                                                              '.'           );
-    if (key_value_pair.key && key_value_pair.value) {
-      struct token subdom = { key_value_pair.key, strlen(key_value_pair.key) };
-      struct token entry = { key_value_pair.value,
-                             strlen(key_value_pair.value) };
-
-      if (token_equals(subdom, SUB_DOMAIN_FONT))
-        return font_parse_sub_domain(&badge->font, rsp, entry, message);
-      else if (token_equals(subdom, SUB_DOMAIN_COLOR))
-        return color_parse_sub_domain(&badge->color, rsp, entry, message);
-      else if (token_equals(subdom, SUB_DOMAIN_TEXT)
-               || token_equals(subdom, SUB_DOMAIN_GLYPH)) {
-        if (token_equals(entry, PROPERTY_XOFFSET)) {
-          struct token token = get_token(&message);
-          ANIMATE(badge_set_text_xoffset,
-                  badge,
-                  badge->text_x_offset,
-                  token_to_int(token));
-        }
-        else if (token_equals(entry, PROPERTY_YOFFSET)) {
-          struct token token = get_token(&message);
-          ANIMATE(badge_set_text_yoffset,
-                  badge,
-                  badge->text_y_offset,
-                  token_to_int(token));
-        }
-        else {
-          respond(rsp, "[!] Badge: Invalid %s property '%s'\n",
-                  subdom.text,
-                  entry.text  );
-        }
-      }
-      else if (token_equals(subdom, SUB_DOMAIN_BACKGROUND))
-        return background_parse_sub_domain(&badge->background, rsp, entry, message);
-      else
-        respond(rsp, "[!] Badge: Invalid subdomain '%s'\n", subdom.text);
-    } else {
-      respond(rsp, "[!] Badge: Invalid property '%s'\n", property.text);
-    }
-  }
-
-  return needs_refresh;
 }
 
 bool text_set_max_chars(struct text* text, uint32_t max_chars) {
@@ -850,13 +209,13 @@ bool text_set_string(struct text* text, char* string, bool forced) {
 }
 
 void text_copy(struct text* text, struct text* source) {
+  if (text == source) return;
   text->advance_centering = source->advance_centering;
-  font_set_family(&text->font, string_copy(source->font.family), true);
-  font_set_style(&text->font, string_copy(source->font.style), true);
-  font_set_size(&text->font, source->font.size);
+  font_copy(&text->font, &source->font);
   text->markup = source->markup;
   text_set_string(text, string_copy(source->string), true);
   badge_copy(&text->badge, &source->badge);
+  background_copy(&text->background, &source->background);
 }
 
 bool text_set_font(struct text* text, char* font_string, bool forced) {
@@ -876,7 +235,7 @@ void text_init(struct text* text) {
   text->y_offset = 0;
   text->x_offset = 0;
   text->max_chars = 0;
-  text->align = POSITION_LEFT;
+  text->align = SLOT_LEFT;
   text->scroll = 0.f;
   text->scroll_duration = 100;
   text->width = 0.f;
@@ -994,10 +353,10 @@ void text_destroy(struct text* text) {
 }
 
 static void text_calculate_bounds_at(struct text* text, float x, float y) {
-  if (text->align == POSITION_CENTER && text->has_const_width) {
+  if (text->align == SLOT_CENTER && text->has_const_width) {
     text->bounds.origin.x = x + text->x_offset + ((int)text->custom_width
                                  - (int)text_get_length(text, true)) / 2.f;
-  } else if (text->align == POSITION_RIGHT && text->has_const_width) {
+  } else if (text->align == SLOT_RIGHT && text->has_const_width) {
     text->bounds.origin.x = x + text->x_offset + (int)text->custom_width
                             - (int)text_get_length(text, true);
   } else {
@@ -1135,27 +494,22 @@ void text_draw(struct text* text, CGContextRef context) {
   CGContextRestoreGState(context);
 }
 
-void text_draw_badge(struct text* text, CGContextRef context) {
-  if (!text->drawing) return;
-  badge_draw(&text->badge, context);
-}
-
 void text_serialize(struct text* text, char* indent, FILE* rsp) {
   char align[32] = { 0 };
   switch (text->align) {
-    case POSITION_LEFT:
+    case SLOT_LEFT:
       snprintf(align, 32, "left");
       break;
-    case POSITION_RIGHT:
+    case SLOT_RIGHT:
       snprintf(align, 32, "right");
       break;
-    case POSITION_CENTER:
+    case SLOT_CENTER:
       snprintf(align, 32, "center");
       break;
-    case POSITION_BOTTOM:
+    case BAR_SIDE_BOTTOM:
       snprintf(align, 32, "bottom");
       break;
-    case POSITION_TOP:
+    case BAR_SIDE_TOP:
       snprintf(align, 32, "top");
       break;
     default:
@@ -1200,8 +554,7 @@ void text_serialize(struct text* text, char* indent, FILE* rsp) {
   free(escaped_family);
   free(escaped_style);
 
-  char deeper_indent[strlen(indent) + 2];
-  snprintf(deeper_indent, strlen(indent) + 2, "%s\t", indent);
+  char* deeper_indent = indent_deeper(indent);
   background_serialize(&text->background, deeper_indent, rsp, true);
 
   fprintf(rsp, "\n%s},\n%s\"badge\": {\n", indent, indent);
@@ -1209,6 +562,7 @@ void text_serialize(struct text* text, char* indent, FILE* rsp) {
   fprintf(rsp, "\n%s},\n%s\"shadow\": {\n", indent, indent);
   shadow_serialize(&text->shadow, deeper_indent, rsp);
   fprintf(rsp, "\n%s}", indent);
+  free(deeper_indent);
 }
 
 bool text_parse_sub_domain(struct text* text, FILE* rsp, struct token property, char* message) {
@@ -1361,6 +715,13 @@ bool text_parse_sub_domain(struct text* text, FILE* rsp, struct token property, 
     text->markup = evaluate_boolean_state(get_token(&message), text->markup);
     if (prev != text->markup) text_set_string(text, text->string, true);
     return prev != text->markup;
+  } else if (token_equals(property, PROPERTY_PERCENTAGE)
+             || token_equals(property, PROPERTY_SYMBOL_COLOR)
+             || token_equals(property, PROPERTY_SYMBOL_MODE)
+             || token_equals(property, PROPERTY_ROTATION)) {
+    // Documented icon shorthand (README Icons table): these belong to the
+    // background image. Harmless for label.*: it parses its own image.
+    return image_parse_sub_domain(&text->background.image, rsp, property, message);
   }
   else {
     struct key_value_pair key_value_pair = get_key_value_pair(property.text,

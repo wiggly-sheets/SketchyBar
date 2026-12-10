@@ -25,8 +25,12 @@ ODIR     = bin
 SRC      = src
 RELDIR   = release
 
-_OBJ = alias.o background.o bar_item.o custom_events.o event.o graph.o shapes.o \
-			 image.o mouse.o shadow.o font.o text.o message.o bar.o color.o \
+# Any header edit must rebuild every object, or incremental arch builds link
+# stale ones. Mirrors tests/Makefile.
+HEADERS = $(wildcard $(SRC)/*.h) $(wildcard $(SRC)/*/*.h)
+
+_OBJ = alias.o background.o badge.o bar_item.o custom_events.o display_selection.o event.o graph.o hover.o shapes.o \
+			 image.o mouse.o shadow.o font.o text.o text_markup.o message.o bar.o color.o \
 			 window.o bar_manager.o display.o display_nsscreen.om group.o mach.o popup.o \
 			 animation.o workspace.om volume.o slider.o power.o wifi.om media.om \
 			 hotload.o app_windows.o layer.om surface.o context.o tooltip.o \
@@ -164,10 +168,10 @@ $(ODIR)/sketchybar: $(SRC)/sketchybar.c $(OBJ) | $(ODIR)
 	$(CC) $(CFLAGS) $(VERSION_DEFS) $^ -o $@ $(LIBS)
 	codesign -s "$(CODESIGN_IDENTITY)" --entitlements $(CODESIGN_ENTITLEMENTS) -f $@
 
-$(ODIR)/%.o: $(SRC)/%.c $(SRC)/%.h | $(ODIR)
+$(ODIR)/%.o: $(SRC)/%.c $(HEADERS) | $(ODIR)
 	$(CC) -c -o $@ $< $(CFLAGS) $(VERSION_DEFS)
 
-$(ODIR)/%.om: $(SRC)/%.m $(SRC)/%.h | $(ODIR)
+$(ODIR)/%.om: $(SRC)/%.m $(HEADERS) | $(ODIR)
 	$(CC) -c -o $@ $< $(CFLAGS) $(VERSION_DEFS)
 
 $(ODIR):

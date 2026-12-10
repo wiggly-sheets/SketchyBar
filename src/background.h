@@ -5,6 +5,12 @@ struct background {
   bool enabled;
   float clip;
   bool overrides_height;
+  // User-configured cross height (background.height property), written only
+  // by background_set_height. bounds.size.height is DERIVED output that
+  // background_calculate_bounds overwrites on every layout (for a bracket
+  // it holds the group length) and must never be read back as configured
+  // height -- use background_configured_height() instead.
+  uint32_t configured_height;
 
   // On a horizontal bar these are the insets at each end of the row; on a
   // side bar they inset the item inside the strip and also start the stack.
@@ -43,6 +49,9 @@ void background_calculate_bounds(struct background* background, CGFloat x, CGFlo
 bool background_set_enabled(struct background* background, bool enabled);
 bool background_set_color(struct background* background, uint32_t color);
 bool background_set_height(struct background* background, uint32_t height);
+// Configured cross height for group layout: reads configured storage,
+// never bounds (bounds.height is derived and clobbered by layout).
+uint32_t background_configured_height(struct background* background);
 bool background_set_padding_left(struct background* background, uint32_t pad);
 bool background_set_padding_right(struct background* background, uint32_t pad);
 bool background_set_gradient_enabled(struct background* background, bool enabled);
@@ -53,11 +62,14 @@ bool background_set_gradient_color_2(struct background* background, uint32_t col
 void background_draw(struct background* background, CGContextRef context);
 
 struct background* background_get_clip(struct background* background, uint32_t adid);
-void background_clip_bar(struct background* background, int offset, struct bar* bar);
+void background_clip_bar(struct background* background, CGFloat offset_x, CGFloat offset_y, struct bar* bar);
+bool background_has_clip_for_bar(struct background* background, struct bar* bar);
+void background_clear_clip_for_bar(struct background* background, struct bar* bar);
 bool background_clip_needs_update(struct background* background, struct bar* bar);
 bool background_clips_bar(struct background* background);
 
 void background_clear_pointers(struct background* background);
+void background_copy(struct background* background, struct background* source);
 void background_destroy(struct background* background);
 
 void background_serialize(struct background* background, char* indent, FILE* rsp, bool detailed);

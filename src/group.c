@@ -2,13 +2,9 @@
 #include "bar.h"
 #include "bar_manager.h"
 
-// A side bar stacks its items, so member order follows y instead of x.
-static bool group_is_vertical(void) {
-  return g_bar_manager.position == POSITION_LEFT
-      || g_bar_manager.position == POSITION_RIGHT;
-}
-
-static struct bar_item* group_get_first_member(struct group* group, struct bar* bar) {
+// Axis comes from the container (vertical param): a side bar stacks along
+// y, a vertical popup stacks along y, everything else along x.
+static struct bar_item* group_get_first_member(struct group* group, struct bar* bar, bool vertical) {
   if (group->num_members == 1) return NULL;
 
   int min = INT32_MAX;
@@ -19,8 +15,7 @@ static struct bar_item* group_get_first_member(struct group* group, struct bar* 
     if (bar_draws_item(bar, member)) {
       struct window* window = bar_item_peek_window(member, bar->adid);
       if (!window) continue;
-      int origin = group_is_vertical() ? window->origin.y
-                                       : window->origin.x;
+      int origin = vertical ? window->origin.y : window->origin.x;
       if (origin < min) {
         min = origin;
         first_item = member;
@@ -31,7 +26,7 @@ static struct bar_item* group_get_first_member(struct group* group, struct bar* 
   return first_item;
 }
 
-static struct bar_item* group_get_last_member(struct group* group, struct bar* bar) {
+static struct bar_item* group_get_last_member(struct group* group, struct bar* bar, bool vertical) {
   if (group->num_members == 1) return NULL;
 
   int max = INT32_MIN;
@@ -42,9 +37,8 @@ static struct bar_item* group_get_last_member(struct group* group, struct bar* b
     if (bar_draws_item(bar, member)) {
       struct window* window = bar_item_peek_window(member, bar->adid);
       if (!window) continue;
-      int end = group_is_vertical()
-                ? window->origin.y + window->frame.size.height
-                : window->origin.x + window->frame.size.width;
+      int end = vertical ? window->origin.y + window->frame.size.height
+                         : window->origin.x + window->frame.size.width;
       if (end > max) {
         max = end;
         last_item = member;
@@ -88,14 +82,14 @@ void group_add_member(struct group* group, struct bar_item* item) {
   }
 }
 
-uint32_t group_get_length(struct group* group, struct bar* bar) {
+uint32_t group_get_length(struct group* group, struct bar* bar, bool vertical) {
   int len = group->last_window->origin.x
             + group->last_window->frame.size.width
             + group->last_item->background.padding_right
             + group->first_item->background.padding_left
             - group->first_window->origin.x;
 
-  if (group_is_vertical()) {
+  if (vertical) {
     len = group->last_window->origin.y
           + group->last_window->frame.size.height
           + group->last_item->background.padding_right
@@ -128,11 +122,11 @@ void group_destroy(struct group* group) {
   free(group);
 }
 
-void group_calculate_bounds(struct group* group, struct bar* bar, uint32_t y) {
-  group->first_item = group_get_first_member(group, bar);
+void group_calculate_bounds(struct group* group, struct bar* bar, uint32_t cross_centre, bool vertical) {
+  group->first_item = group_get_first_member(group, bar, vertical);
   group->first_window = bar_item_peek_window(group->first_item, bar->adid);
 
-  group->last_item = group_get_last_member(group, bar);
+  group->last_item = group_get_last_member(group, bar, vertical);
   group->last_window = bar_item_peek_window(group->last_item, bar->adid);
 
   if (!group->first_window || !group->last_window) {
@@ -140,11 +134,10 @@ void group_calculate_bounds(struct group* group, struct bar* bar, uint32_t y) {
     return;
   }
 
-  uint32_t group_length = group_get_length(group, bar);
+  uint32_t group_length = group_get_length(group, bar, vertical);
   CGPoint shadow_offsets = bar_item_calculate_shadow_offsets(group->members[0]);
-  
 
-  if (group_is_vertical()) {
+  if (vertical) {
     int group_origin_y = group->first_window->origin.y
                          - group->first_item->background.padding_left;
 
@@ -155,11 +148,21 @@ void group_calculate_bounds(struct group* group, struct bar* bar, uint32_t y) {
                               + shadow_offsets.x
                               + shadow_offsets.y}};
 
+    // Background bounds are local to the group window, by symmetry with the
+    // horizontal branch below: centre the configured cross size in the
+    // window width, start along-axis at the shadow term
+    // (background_calculate_bounds takes a left edge x and a centre y; see
+    // src/background.c). Cross size reads configured_height only: bracket
+    // items never get regular bounds, and bounds fields are derived output
+    // overwritten below, so reading them fed group_length back as width.
+    // Zero when never set via the setter (bracket collapses, HEAD parity).
+    CGFloat bg_width = (CGFloat)background_configured_height(&group->members[0]->background);
+    CGFloat bg_x = max((group->first_window->frame.size.width - bg_width) / 2, 0);
     background_calculate_bounds(&group->members[0]->background,
-                                y + group->members[0]->y_offset,
-                                group_origin_y + group_get_length(group, bar) / 2.f,
-                                group->first_window->frame.size.width,
-                                group_get_length(group, bar));
+                                bg_x,
+                                max(shadow_offsets.y, 0) + group_length / 2.f,
+                                (uint32_t)bg_width,
+                                group_length);
     return;
   }
 
@@ -170,12 +173,14 @@ void group_calculate_bounds(struct group* group, struct bar* bar, uint32_t y) {
                             + shadow_offsets.x
                             + shadow_offsets.y,
                            group->first_window->frame.size.height}};
-  
+
+  // Configured height, never bounds: a previous vertical layout leaves
+  // group length in bounds.height, which must not poison this branch.
   background_calculate_bounds(&group->members[0]->background,
                               max(shadow_offsets.x, 0),
-                              y + group->members[0]->y_offset,
-                              group_get_length(group, bar),
-                              group->members[0]->background.bounds.size.height);
+                              cross_centre + group->members[0]->y_offset,
+                              group_length,
+                              background_configured_height(&group->members[0]->background));
 }
 
 void group_serialize(struct group* group, char* indent, FILE* rsp) {

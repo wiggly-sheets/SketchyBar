@@ -59,7 +59,7 @@ struct bar_item {
   struct signal_args signal_args;
   
   // The position in the bar: l,r,c
-  char position;
+  enum item_slot position;
   int y_offset;
 
   // Background
@@ -148,11 +148,12 @@ uint32_t bar_item_get_window_adid(struct bar_item* bar_item,
 void bar_item_remove_window(struct bar_item* bar_item, uint32_t adid);
 
 CGPoint bar_item_calculate_shadow_offsets(struct bar_item* bar_item);
-uint32_t bar_item_calculate_bounds(struct bar_item* bar_item, uint32_t bar_height, uint32_t x, uint32_t y);
+uint32_t bar_item_calculate_bounds(struct bar_item* bar_item, CGFloat bar_height, CGFloat x, CGFloat y);
+uint32_t bar_item_calculate_bounds_with_override(struct bar_item* bar_item, CGFloat bar_height, CGFloat x, CGFloat y, CGFloat custom_width_override);
 void* draw_item_proc(void* context);
 void bar_item_draw(struct bar_item* bar_item, CGContextRef context);
 bool bar_item_clip_needs_update_for_bar(struct bar_item* bar_item, struct bar* bar);
-void bar_item_clip_bar(struct bar_item* bar_item, int offset, struct bar* bar);
+void bar_item_clip_bar(struct bar_item* bar_item, CGFloat dx, CGFloat dy, struct bar* bar);
 bool bar_item_clips_bar(struct bar_item* bar_item, struct bar* bar);
 
 void bar_item_change_space(struct bar_item* bar_item, uint64_t dsid, uint32_t adid);

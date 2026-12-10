@@ -28,7 +28,7 @@ void bar_manager_init(struct bar_manager* bar_manager) {
   bar_manager->bar_items = NULL;
   bar_manager->bar_item_count = 0;
   bar_manager->displays = DISPLAY_ALL_PATTERN;
-  bar_manager->position = POSITION_TOP;
+  bar_manager->position = BAR_SIDE_TOP;
   bar_manager->label_rotation = 0;
   bar_manager->shadow = false;
   bar_manager->blur_radius = 0;
@@ -36,7 +36,6 @@ void bar_manager_init(struct bar_manager* bar_manager) {
   bar_manager->frozen = false;
   bar_manager->sleeps = false;
   bar_manager->display_recovery_scheduled = false;
-  bar_manager->window_level = kCGBackstopMenuLevel;
   bar_manager->topmost = (struct display_selection) {0};
   bar_manager->topmost_level = TOPMOST_LEVEL_ALL;
   bar_manager->notch_width = 200;
@@ -161,7 +160,7 @@ void bar_manager_remove_item(struct bar_manager* bar_manager, struct bar_item* b
     return;
   }
 
-  if (bar_item->position == POSITION_POPUP) {
+  if (bar_item->position == SLOT_POPUP) {
     for (int i = 0; i < bar_manager->bar_item_count; i++) {
       popup_remove_item(&bar_manager->bar_items[i]->popup, bar_item);
     }
@@ -222,17 +221,17 @@ bool bar_manager_set_background_blur(struct bar_manager* bar_manager, uint32_t r
 }
 
 static char* format_bar_position(char position) {
-  if (position == POSITION_BOTTOM) return "bottom";
-  if (position == POSITION_LEFT) return "left";
-  if (position == POSITION_RIGHT) return "right";
+  if (position == BAR_SIDE_BOTTOM) return "bottom";
+  if (position == BAR_SIDE_LEFT) return "left";
+  if (position == BAR_SIDE_RIGHT) return "right";
   return "top";
 }
 
 bool bar_manager_position_valid(char pos) {
-  return pos == POSITION_TOP
-      || pos == POSITION_BOTTOM
-      || pos == POSITION_LEFT
-      || pos == POSITION_RIGHT;
+  return pos == BAR_SIDE_TOP
+      || pos == BAR_SIDE_BOTTOM
+      || pos == BAR_SIDE_LEFT
+      || pos == BAR_SIDE_RIGHT;
 }
 
 bool bar_manager_set_position(struct bar_manager* bar_manager, char pos) {
@@ -298,162 +297,6 @@ bool bar_manager_set_font_smoothing(struct bar_manager* bar_manager, bool smooth
   return true;
 }
 
-extern int workspace_display_notch_height(uint32_t did);
-
-uint32_t display_selector_parse(struct token token, bool* error) {
-  uint32_t selector = DISPLAY_SELECTOR_NONE;
-  uint32_t count = 0;
-  char** list = token_split(token, ',', &count);
-  if (!list || count == 0) {
-    if (list) free(list);
-    *error = true;
-    return DISPLAY_SELECTOR_NONE;
-  }
-
-  for (uint32_t i = 0; i < count; i++) {
-    if (strcmp(list[i], ARGUMENT_DISPLAY_ALL) == 0) {
-      selector |= DISPLAY_SELECTOR_ALL;
-    } else if (strcmp(list[i], ARGUMENT_DISPLAY_MAIN) == 0) {
-      selector |= DISPLAY_SELECTOR_MAIN;
-    } else if (strcmp(list[i], ARGUMENT_DISPLAY_NOTCHED) == 0) {
-      selector |= DISPLAY_SELECTOR_NOTCHED;
-    } else {
-      char* end = NULL;
-      unsigned long index = strtoul(list[i], &end, 0);
-      if (end == list[i] || *end != '\0'
-          || index < 1 || index > DISPLAY_SELECTOR_MAX_INDEX) {
-        *error = true;
-      } else {
-        selector |= 1u << (index - 1);
-      }
-    }
-  }
-
-  free(list);
-  return selector;
-}
-
-bool display_selector_matches(uint32_t selector, struct bar* bar) {
-  if (selector == DISPLAY_SELECTOR_NONE || !bar) return false;
-  if (selector & DISPLAY_SELECTOR_ALL) return true;
-
-  if ((selector & DISPLAY_SELECTOR_MAIN)
-      && bar->did == display_main_display_id()) return true;
-
-  if ((selector & DISPLAY_SELECTOR_NOTCHED)
-      && workspace_display_notch_height(bar->did) > 0) return true;
-
-  return bar->adid >= 1 && bar->adid <= DISPLAY_SELECTOR_MAX_INDEX
-         && (selector & (1u << (bar->adid - 1)));
-}
-
-// Whether some existing bar is named by both selectors. "notched" and an index
-// can name the same display, and only the bars that exist can tell.
-static bool display_selectors_overlap(struct bar_manager* bar_manager, uint32_t a, uint32_t b) {
-  for (int i = 0; i < bar_manager->bar_count; i++) {
-    if (display_selector_matches(a, bar_manager->bars[i])
-        && display_selector_matches(b, bar_manager->bars[i])) return true;
-  }
-  return false;
-}
-
-// Drops every entry of set, other than "all", that names a display the
-// selector also names.
-static uint32_t display_selector_without(struct bar_manager* bar_manager, uint32_t set, uint32_t selector) {
-  uint32_t result = set;
-  for (uint32_t bit = 0; bit < 32; bit++) {
-    uint32_t entry = 1u << bit;
-    if (!(set & entry) || entry == DISPLAY_SELECTOR_ALL) continue;
-    if (display_selectors_overlap(bar_manager, entry, selector)) result &= ~entry;
-  }
-  return result;
-}
-
-// An "all" selector replaces the whole selection, so that a bare property=off
-// still clears every display, as it did before selectors existed. A scoped
-// write removes the opposite entries that name the same displays, so the last
-// write for a display wins however it was spelled.
-void display_selection_apply(struct bar_manager* bar_manager, struct display_selection* selection, uint32_t selector, bool enable) {
-  if (selector == DISPLAY_SELECTOR_NONE) return;
-
-  if (selector & DISPLAY_SELECTOR_ALL) {
-    selection->enabled = enable ? DISPLAY_SELECTOR_ALL : DISPLAY_SELECTOR_NONE;
-    selection->disabled = DISPLAY_SELECTOR_NONE;
-    return;
-  }
-
-  if (enable) {
-    selection->disabled = display_selector_without(bar_manager,
-                                                   selection->disabled,
-                                                   selector            );
-    selection->disabled &= ~selector;
-    selection->enabled |= selector;
-  } else {
-    selection->enabled = display_selector_without(bar_manager,
-                                                  selection->enabled,
-                                                  selector           );
-    selection->enabled &= ~selector;
-    selection->disabled |= selector;
-  }
-}
-
-bool display_selection_matches(struct display_selection* selection, struct bar* bar) {
-  if (display_selector_matches(selection->disabled, bar)) return false;
-  return display_selector_matches(selection->enabled, bar);
-}
-
-// Whether every display the selector names is currently on. Toggling reads this
-// so that a scoped toggle follows the scoped state, not the global one.
-bool display_selection_covers(struct display_selection* selection, uint32_t selector) {
-  if (selector == DISPLAY_SELECTOR_NONE) return false;
-  if (selector & selection->disabled) return false;
-  if (selection->enabled & DISPLAY_SELECTOR_ALL) return true;
-  return (selection->enabled & selector) == selector;
-}
-
-static size_t display_selector_append(uint32_t selector, const char* prefix, char* buffer, size_t length, size_t cursor) {
-  if (selector == DISPLAY_SELECTOR_NONE) return cursor;
-
-  struct { uint32_t bit; const char* name; } keywords[] = {
-    { DISPLAY_SELECTOR_ALL,     "all"     },
-    { DISPLAY_SELECTOR_MAIN,    "main"    },
-    { DISPLAY_SELECTOR_NOTCHED, "notched" },
-  };
-
-  for (uint32_t i = 0; i < 3 && cursor < length; i++) {
-    if (!(selector & keywords[i].bit)) continue;
-    cursor += snprintf(buffer + cursor, length - cursor, "%s%s%s",
-                       cursor ? "," : "", prefix, keywords[i].name);
-  }
-
-  for (uint32_t i = 1; i <= DISPLAY_SELECTOR_MAX_INDEX && cursor < length; i++) {
-    if (!(selector & (1u << (i - 1)))) continue;
-    cursor += snprintf(buffer + cursor, length - cursor, "%s%s%u",
-                       cursor ? "," : "", prefix, i);
-  }
-
-  return cursor;
-}
-
-void display_selection_format(struct display_selection* selection, char* buffer, size_t length) {
-  if (length == 0) return;
-  buffer[0] = '\0';
-
-  if (selection->enabled == DISPLAY_SELECTOR_NONE) {
-    snprintf(buffer, length, "off");
-    return;
-  }
-  if (selection->enabled == DISPLAY_SELECTOR_ALL
-      && selection->disabled == DISPLAY_SELECTOR_NONE) {
-    snprintf(buffer, length, "on");
-    return;
-  }
-
-  size_t cursor = display_selector_append(selection->enabled, "",
-                                          buffer, length, 0      );
-  display_selector_append(selection->disabled, "!", buffer, length, cursor);
-}
-
 uint32_t bar_manager_window_level(struct bar_manager* bar_manager, struct bar* bar) {
   if (!display_selection_matches(&bar_manager->topmost, bar))
     return kCGBackstopMenuLevel;
@@ -467,11 +310,11 @@ uint32_t bar_manager_window_level(struct bar_manager* bar_manager, struct bar* b
 }
 
 bool bar_manager_topmost_active(struct bar_manager* bar_manager, uint32_t selector) {
-  return display_selection_covers(&bar_manager->topmost, selector);
+  return display_selection_covers(bar_manager, &bar_manager->topmost, selector);
 }
 
 bool bar_manager_show_in_fullscreen_active(struct bar_manager* bar_manager, uint32_t selector) {
-  return display_selection_covers(&bar_manager->show_in_fullscreen, selector);
+  return display_selection_covers(bar_manager, &bar_manager->show_in_fullscreen, selector);
 }
 
 bool bar_manager_bar_belongs_on_space(struct bar_manager* bar_manager, struct bar* bar, uint64_t dsid) {
@@ -512,25 +355,44 @@ bool bar_manager_set_show_in_fullscreen(struct bar_manager* bar_manager, uint32_
                           selector,
                           show_in_fullscreen               );
 
-  if (previous.enabled == bar_manager->show_in_fullscreen.enabled
-      && previous.disabled == bar_manager->show_in_fullscreen.disabled)
+  if (display_selection_equal(&previous, &bar_manager->show_in_fullscreen))
     return false;
 
   bar_manager_update_shown(bar_manager);
   return true;
 }
 
-bool bar_manager_set_hidden(struct bar_manager *bar_manager, uint32_t adid, bool hidden) {
-  bar_manager->any_bar_hidden = false;
-  if (adid > 0) {
-    bar_set_hidden(bar_manager->bars[adid - 1], hidden);
-    bar_manager->any_bar_hidden |= hidden;
+struct bar* bar_manager_find_bar_by_adid(struct bar_manager* bar_manager, uint32_t adid) {
+  for (int i = 0; i < bar_manager->bar_count; i++) {
+    if (bar_manager->bars[i]->adid == adid) return bar_manager->bars[i];
   }
-  else {
+  return NULL;
+}
+
+bool bar_manager_set_hidden(struct bar_manager *bar_manager, uint32_t adid, bool hidden) {
+  // Bars exist only for selected arrangement indices, so bars[] is not
+  // indexed by adid-1 (sparse setups like display=2,3 would hit the wrong
+  // slot); find the bar by adid. Unmatched adid is a no-op: no state
+  // reset, no popup close, no refresh claim.
+  struct bar* target = NULL;
+  if (adid > 0) {
+    target = bar_manager_find_bar_by_adid(bar_manager, adid);
+    if (!target) return false;
+  }
+
+  if (target) {
+    bar_set_hidden(target, hidden);
+  } else {
     for (int i = 0; i < bar_manager->bar_count; i++) {
       bar_set_hidden(bar_manager->bars[i], hidden);
-      bar_manager->any_bar_hidden |= hidden;
     }
+  }
+
+  // Aggregate over every bar: a targeted write must not report only that
+  // bar's state while other bars stay hidden.
+  bar_manager->any_bar_hidden = false;
+  for (int i = 0; i < bar_manager->bar_count; i++) {
+    bar_manager->any_bar_hidden |= bar_manager->bars[i]->hidden;
   }
 
   if (hidden) {
@@ -555,8 +417,7 @@ bool bar_manager_set_topmost(struct bar_manager *bar_manager, char level, uint32
   // write that turns topmost on sets it, and one that turns it off leaves it.
   if (topmost) bar_manager->topmost_level = level;
 
-  if (previous.enabled == bar_manager->topmost.enabled
-      && previous.disabled == bar_manager->topmost.disabled
+  if (display_selection_equal(&previous, &bar_manager->topmost)
       && previous_level == bar_manager->topmost_level)
     return false;
 
@@ -580,37 +441,86 @@ void bar_manager_unfreeze(struct bar_manager *bar_manager) {
   bar_manager->frozen = false;
 }
 
-uint32_t bar_manager_length_for_bar_side(struct bar_manager* bar_manager, struct bar* bar, char side) {
+// along/cross are display extents: horizontal along is the item length,
+// vertical upright along is its height, vertical rotated along is its
+// length (HEAD bar branches, via bar_item_side_extents whose flag means
+// "length runs along the stack"). advance is the stack-step basis: on a
+// horizontal bar HEAD top_bottom advanced const items by custom_width
+// (bar_item_get_length(item,false)) while the frame kept display length, so
+// advance differs from along exactly when custom_width < content length.
+// On a vertical bar HEAD left_right advanced by the side_extents along
+// value, i.e. bar_item_get_length(...,true), which honours const width only
+// when custom_width > content length; advance equals along there. The
+// horizontal get_length(false) basis is the intentional per-axis difference.
+void bar_manager_item_extent(struct bar_item* bar_item, const struct bar_geometry* geometry, CGFloat* along, CGFloat* cross, CGFloat* advance) {
+  int64_t stack_extent = 0;
+  int64_t strip_extent = 0;
+  bool length_along = !geometry->vertical || geometry->rotated;
+  bar_item_side_extents(bar_item,
+                        length_along,
+                        &stack_extent,
+                        &strip_extent);
+  *along = (CGFloat)stack_extent;
+  *cross = (CGFloat)strip_extent;
+  *advance = geometry->vertical ? (CGFloat)stack_extent
+                                : (CGFloat)bar_item_get_length(bar_item, false);
+}
+
+struct bar_geometry bar_manager_resolve_geometry(struct bar_manager* bar_manager, struct bar* bar) {
+  bool vertical = bar_manager->position == BAR_SIDE_LEFT
+                  || bar_manager->position == BAR_SIDE_RIGHT;
+  bool rotated = vertical && bar_manager->label_rotation != 0;
+  CGFloat thickness = bar_manager->background.bounds.size.height;
+  CGFloat cross_inset = 0;
+  if (vertical) {
+    // HEAD (bar.c left_right, git show HEAD:src/bar.c:496-499) used the same
+    // height minus both paddings with a >= 0 clamp, so defaults (height 25,
+    // 20+20) already gave a zero-width strip and zero-width item windows.
+    // Keep that formula but cap the padding sum at height - 1 so the strip
+    // stays at least 1pt wide (height 0 stays 0). Cross inset still clamps
+    // at >= 0 only.
+    int64_t height = (int64_t)bar_manager->background.bounds.size.height;
+    int64_t padding = (int64_t)bar_manager->background.padding_left
+                      + bar_manager->background.padding_right;
+    int64_t max_padding = height > 0 ? height - 1 : 0;
+    if (padding > max_padding) padding = max_padding;
+    int64_t strip = height - padding;
+    thickness = strip > 0 ? (CGFloat)strip : 0;
+    cross_inset = bar_manager->background.padding_left > 0
+                  ? (CGFloat)bar_manager->background.padding_left
+                  : 0;
+  } else if (bar) {
+    thickness = bar->window.frame.size.height;
+  }
+  return (struct bar_geometry) { vertical,
+                                    rotated,
+                                    thickness,
+                                    cross_inset,
+                                    (enum bar_side)bar_manager->position };
+}
+
+uint32_t bar_manager_length_for_bar_side(struct bar_manager* bar_manager, struct bar* bar, char slot, const struct bar_geometry* geometry) {
   uint32_t total_length = 0;
   for (int i = 0; i < bar_manager->bar_item_count; i++) {
     struct bar_item* bar_item = bar_manager->bar_items[i];
-    if (bar_item->position == side
+    if (bar_item->position == slot
         && bar_item->type != BAR_COMPONENT_GROUP
         && bar_draws_item(bar, bar_item)        ) {
-      bool vertical = bar_manager->position == POSITION_LEFT
-                      || bar_manager->position == POSITION_RIGHT;
-
-      int item_length = 0;
-      if (vertical) {
-        int64_t along = 0;
-        int64_t cross = 0;
-        bar_item_side_extents(bar_item,
-                              bar_manager->label_rotation != 0,
-                              &along,
-                              &cross);
-        item_length = (int)along;
-      } else {
-        item_length = bar_item_get_length(bar_item, false);
-      }
+      CGFloat along = 0;
+      CGFloat cross = 0;
+      CGFloat advance = 0;
+      bar_manager_item_extent(bar_item, geometry, &along, &cross, &advance);
 
       // On a side bar the width is the cross-axis size, so it never stands in
-      // for stack space and the paddings always apply.
-      int padding = (!vertical && bar_item->has_const_width)
+      // for stack space and the paddings always apply. The total sums the
+      // advance extent, matching HEAD: horizontal get_length(false) basis,
+      // vertical side_extents along value (see bar_manager_item_extent).
+      int padding = (!geometry->vertical && bar_item->has_const_width)
                     ? 0
                     : bar_item->background.padding_left
                       + bar_item->background.padding_right;
 
-      total_length += item_length + padding;
+      total_length += (uint32_t)advance + padding;
     }
   }
   return total_length;
@@ -1143,6 +1053,10 @@ void bar_manager_display_changed(struct bar_manager* bar_manager) {
   dispatch_async(dispatch_get_main_queue(), ^{
     bar_manager->display_recovery_scheduled = false;
     bar_manager_apply_display_layout(bar_manager, false);
+    // This block runs after event_execute already unfroze, and refresh ->
+    // resize -> window_apply_frame freezes again (bool guard, not a
+    // refcount), so the block must commit its own transaction.
+    windows_unfreeze();
   });
 }
 
@@ -1487,6 +1401,10 @@ void bar_manager_handle_notification(struct bar_manager* bar_manager, struct not
   notification_destroy(notification);
 }
 
+// tooltip.h is outside this worker's ownership, so the destroy entry point is
+// declared here; it is defined in tooltip.c next to tooltip_hide.
+void tooltip_destroy(struct tooltip* tooltip);
+
 void bar_manager_destroy(struct bar_manager* bar_manager) {
   for (int i = 0; i < bar_manager->bar_item_count; i++) {
     struct bar_item* bar_item = bar_manager->bar_items[i];
@@ -1509,6 +1427,7 @@ void bar_manager_destroy(struct bar_manager* bar_manager) {
   bar_item_destroy(&bar_manager->default_item, false);
   custom_events_destroy(&bar_manager->custom_events);
   background_destroy(&bar_manager->background);
+  tooltip_destroy(&bar_manager->tooltip);
 
   if (bar_manager->bars) free(bar_manager->bars);
   CFRunLoopRemoveTimer(CFRunLoopGetMain(),
@@ -1523,10 +1442,13 @@ void bar_manager_destroy(struct bar_manager* bar_manager) {
 // topmost reports a selector, so the level needs its own field. It is derived
 // from topmost_level rather than stored a second time.
 static char* format_topmost_level(struct bar_manager* bar_manager) {
-  if (!bar_manager->topmost.enabled) return ARGUMENT_COMMON_VAL_OFF;
+  if (!bar_manager->topmost.enabled
+      && !bar_manager->topmost.enabled_keywords) return ARGUMENT_COMMON_VAL_OFF;
   if (bar_manager->topmost_level == TOPMOST_LEVEL_MENU) return ARGUMENT_MENU;
   if (bar_manager->topmost_level == TOPMOST_LEVEL_WINDOW) return ARGUMENT_WINDOW;
-  return ARGUMENT_DISPLAY_ALL;
+  // "on" round-trips: the setter maps it to TOPMOST_LEVEL_ALL, while "all"
+  // went through evaluate_boolean_state and turned topmost off.
+  return ARGUMENT_COMMON_VAL_ON;
 }
 
 void bar_manager_serialize(struct bar_manager* bar_manager, FILE* rsp) {

@@ -11,6 +11,7 @@ void background_init(struct background* background) {
   background->clips = NULL;
   background->num_clips = 0;
   background->overrides_height = false;
+  background->configured_height = 0;
 
   background->bounds.size.height = 0;
   background->bounds.size.width = 0;
@@ -33,10 +34,19 @@ void background_init(struct background* background) {
 }
 
 bool background_set_height(struct background* background, uint32_t height) {
-  if (background->bounds.size.height == height) return false;
-  background->bounds.size.height = height;
+  if (background->configured_height == height) return false;
+  background->configured_height = height;
   background->overrides_height = height != 0;
+  // Mirror into bounds for legacy readers that still consume
+  // bounds.size.height as the configured override (e.g. bar_item height
+  // computation); configured_height above is the source of truth and
+  // background_calculate_bounds may overwrite bounds at any layout.
+  background->bounds.size.height = height;
   return true;
+}
+
+uint32_t background_configured_height(struct background* background) {
+  return background->configured_height;
 }
 
 static void background_reset_clip(struct background* background) {
@@ -94,13 +104,13 @@ bool background_set_gradient_angle(struct background* background, float angle) {
 
 bool background_set_gradient_color_1(struct background* background, uint32_t color) {
   bool changed = color_set_hex(&background->gradient_color_1, color);
-  background_set_gradient_enabled(background, true);
+  changed |= background_set_gradient_enabled(background, true);
   return changed;
 }
 
 bool background_set_gradient_color_2(struct background* background, uint32_t color) {
   bool changed = color_set_hex(&background->gradient_color_2, color);
-  background_set_gradient_enabled(background, true);
+  changed |= background_set_gradient_enabled(background, true);
   return changed;
 }
 
@@ -182,22 +192,29 @@ bool background_clips_bar(struct background* background) {
   return background->enabled && (background->clip > 0.f);
 }
 
-void background_clip_bar(struct background* background, int offset, struct bar* bar) {
+bool background_has_clip_for_bar(struct background* background, struct bar* bar) {
+  if (bar->adid < 1 || background->num_clips < bar->adid) return false;
+  return background->clips[bar->adid - 1] != NULL;
+}
+
+void background_clear_clip_for_bar(struct background* background, struct bar* bar) {
+  if (!background_has_clip_for_bar(background, bar)) return;
+  free(background->clips[bar->adid - 1]);
+  background->clips[bar->adid - 1] = NULL;
+}
+
+// offset_x/offset_y are the 2D offset of the item window from the bar window;
+// the caller zeroes whichever component does not apply to its axis. Clipping
+// is applied at (x_offset + offset_x, y_offset + offset_y) unconditionally.
+void background_clip_bar(struct background* background, CGFloat offset_x, CGFloat offset_y, struct bar* bar) {
   if (!background_clips_bar(background)) return;
 
   struct background* clip = background_get_clip(background, bar->adid);
   background_update_clip(background, clip);
 
-  // The offset is how far the bar has scrolled along its own axis, so a side
-  // bar applies it to y while x keeps the plain x_offset.
-  bool vertical = g_bar_manager.position == POSITION_LEFT
-                  || g_bar_manager.position == POSITION_RIGHT;
-
   CGRect background_bounds = background->bounds;
-  background_bounds.origin.x += background->x_offset;
-  background_bounds.origin.y += background->y_offset;
-  if (vertical) background_bounds.origin.y += offset;
-  else          background_bounds.origin.x += offset;
+  background_bounds.origin.x += background->x_offset + offset_x;
+  background_bounds.origin.y += background->y_offset + offset_y;
 
   clip_rect(bar->window.surface->context,
             background_bounds,
@@ -235,9 +252,8 @@ static void draw_rect(CGContextRef context, CGRect region, struct color* fill_co
   CGMutablePathRef path = CGPathCreateMutable();
   float inset = draw_stroke ? (float)(line_width) / 2.f : 0.f;
   CGRect inset_region = CGRectInset(region, inset, inset);
-  if (corner_radius > inset_region.size.height / 2.f || corner_radius > inset_region.size.width / 2.f)
-    corner_radius = inset_region.size.height > inset_region.size.width ? inset_region.size.width / 2.f : inset_region.size.height / 2.f; 
-  CGPathAddRoundedRect(path, NULL, inset_region, corner_radius, corner_radius);
+  CGFloat corner = clamp_corner_radius(corner_radius, inset_region.size);
+  CGPathAddRoundedRect(path, NULL, inset_region, corner, corner);
   CGContextAddPath(context, path);
   CGContextDrawPath(context, draw_stroke ? kCGPathFillStroke : kCGPathFill);
   CFRelease(path);
@@ -246,10 +262,15 @@ static void draw_rect(CGContextRef context, CGRect region, struct color* fill_co
 static void draw_gradient(CGContextRef context, struct background* background, CGRect region) {
   CGFloat angle = (CGFloat)background->gradient_angle * ((CGFloat)M_PI / 180.f);
   CGPoint centre = {CGRectGetMidX(region), CGRectGetMidY(region)};
-  CGPoint start = {centre.x - cos(angle) * region.size.width / 2.f,
-                   centre.y - sin(angle) * region.size.height / 2.f};
-  CGPoint end = {centre.x + cos(angle) * region.size.width / 2.f,
-                 centre.y + sin(angle) * region.size.height / 2.f};
+  CGPoint direction = {cos(angle), sin(angle)};
+
+  // Half the region's extent along the gradient axis: the ramp then spans from
+  // corner to corner at the requested angle instead of a width/height blend,
+  // which skewed the rendered angle on non-square regions.
+  CGFloat half = (fabs(direction.x) * region.size.width
+                  + fabs(direction.y) * region.size.height) / 2.f;
+  CGPoint start = {centre.x - direction.x * half, centre.y - direction.y * half};
+  CGPoint end = {centre.x + direction.x * half, centre.y + direction.y * half};
 
   CGFloat components[8] = {background->gradient_color_1.r,
                            background->gradient_color_1.g,
@@ -266,15 +287,10 @@ static void draw_gradient(CGContextRef context, struct background* background, C
                                                                NULL,
                                                                2);
 
-  uint32_t corner_radius = background->corner_radius;
-  if (corner_radius > region.size.height / 2.f
-      || corner_radius > region.size.width / 2.f)
-    corner_radius = region.size.height > region.size.width
-                    ? region.size.width / 2.f
-                    : region.size.height / 2.f;
+  CGFloat corner = clamp_corner_radius(background->corner_radius, region.size);
 
   CGMutablePathRef path = CGPathCreateMutable();
-  CGPathAddRoundedRect(path, NULL, region, corner_radius, corner_radius);
+  CGPathAddRoundedRect(path, NULL, region, corner, corner);
 
   CGContextSaveGState(context);
   CGContextAddPath(context, path);
@@ -349,6 +365,17 @@ void background_clear_pointers(struct background* background) {
   image_clear_pointers(&background->image);
 }
 
+// Precondition: dest must already be destroyed/cleared (see
+// bar_item_inherit_from_item); background_copy does not free dest
+// contents, matching text_copy/badge_copy. Copies every scalar field by
+// struct assignment, drops the shared clips/image pointers, then owns a
+// fresh copy of the source image reference.
+void background_copy(struct background* background, struct background* source) {
+  *background = *source;
+  background_clear_pointers(background);
+  image_copy(&background->image, source->image.image_ref);
+}
+
 void background_destroy(struct background* background) {
   for (uint32_t i = 0; i < background->num_clips; i++)
     free(background->clips[i]);
@@ -360,6 +387,10 @@ void background_destroy(struct background* background) {
 }
 
 void background_serialize(struct background* background, char* indent, FILE* rsp, bool detailed) {
+  // Height reports configured_height, not derived bounds.height (group
+  // brackets store group_length there). The bounds fallback covers the
+  // bar-manager background, whose height is written directly to bounds
+  // at init (bar_manager.c) without going through background_set_height.
   fprintf(rsp, "%s\"drawing\": \"%s\",\n"
                "%s\"color\": \"0x%x\",\n"
                "%s\"border_color\": \"0x%x\",\n"
@@ -379,7 +410,7 @@ void background_serialize(struct background* background, char* indent, FILE* rsp
                indent, background->color.hex,
                indent, background->border_color.hex,
                indent, background->border_width,
-               indent, background->overrides_height ? (int)background->bounds.size.height : 0,
+               indent, background->overrides_height ? (int)(background->configured_height ? background->configured_height : background->bounds.size.height) : 0,
                indent, background->corner_radius,
                indent, background->padding_left,
                indent, background->padding_right,
@@ -391,18 +422,127 @@ void background_serialize(struct background* background, char* indent, FILE* rsp
                indent, background->gradient_color_1.hex,
                indent, background->gradient_color_2.hex                                       );
 
-  char deeper_indent[strlen(indent) + 2];
-  snprintf(deeper_indent, strlen(indent) + 2, "%s\t", indent);
+  char* deeper_indent = indent_deeper(indent);
 
   fprintf(rsp, "%s\"image\": {\n", indent);
   image_serialize(&background->image, deeper_indent, rsp);
   fprintf(rsp, "\n%s}", indent);
 
-  if (!detailed) return;
+  if (!detailed) {
+    free(deeper_indent);
+    return;
+  }
 
   fprintf(rsp, ",\n%s\"shadow\": {\n", indent);
   shadow_serialize(&background->shadow, deeper_indent, rsp);
   fprintf(rsp, "\n%s}", indent);
+  free(deeper_indent);
+}
+
+struct background_gradient_context {
+  struct background* background;
+  bool needs_refresh;
+};
+
+static bool background_gradient_parse_color_1(FILE* rsp, const char* property, char* message, void* context) {
+  (void)rsp;
+  (void)property;
+  struct background_gradient_context* gradient_context = context;
+  char* message_cursor = message;
+  struct token token = get_token(&message_cursor);
+  gradient_context->needs_refresh |= background_set_gradient_color_1(gradient_context->background,
+                                                                     token_to_int(token));
+  return true;
+}
+
+static bool background_gradient_parse_color_2(FILE* rsp, const char* property, char* message, void* context) {
+  (void)rsp;
+  (void)property;
+  struct background_gradient_context* gradient_context = context;
+  char* message_cursor = message;
+  struct token token = get_token(&message_cursor);
+  gradient_context->needs_refresh |= background_set_gradient_color_2(gradient_context->background,
+                                                                     token_to_int(token));
+  return true;
+}
+
+static bool background_gradient_parse_angle(FILE* rsp, const char* property, char* message, void* context) {
+  (void)rsp;
+  (void)property;
+  struct background_gradient_context* gradient_context = context;
+  char* message_cursor = message;
+  struct token token = get_token(&message_cursor);
+  gradient_context->needs_refresh |= background_set_gradient_angle(gradient_context->background,
+                                                                   token_to_float(token));
+  return true;
+}
+
+struct background_subdomain_context {
+  struct background* background;
+  bool result;
+};
+
+static struct token background_subdomain_token(const char* property) {
+  return (struct token){ (char*)property, strlen(property) };
+}
+
+static bool background_subdomain_shadow(FILE* rsp, const char* property, char* message, void* context) {
+  struct background_subdomain_context* subdomain_context = context;
+  subdomain_context->result = shadow_parse_sub_domain(&subdomain_context->background->shadow,
+                                                      rsp,
+                                                      background_subdomain_token(property),
+                                                      message);
+  return true;
+}
+
+static bool background_subdomain_image(FILE* rsp, const char* property, char* message, void* context) {
+  struct background_subdomain_context* subdomain_context = context;
+  subdomain_context->result = image_parse_sub_domain(&subdomain_context->background->image,
+                                                     rsp,
+                                                     background_subdomain_token(property),
+                                                     message);
+  return true;
+}
+
+static bool background_subdomain_color(FILE* rsp, const char* property, char* message, void* context) {
+  struct background_subdomain_context* subdomain_context = context;
+  subdomain_context->result = color_parse_sub_domain(&subdomain_context->background->color,
+                                                     rsp,
+                                                     background_subdomain_token(property),
+                                                     message);
+  return true;
+}
+
+static bool background_subdomain_border_color(FILE* rsp, const char* property, char* message, void* context) {
+  struct background_subdomain_context* subdomain_context = context;
+  subdomain_context->result = color_parse_sub_domain(&subdomain_context->background->border_color,
+                                                     rsp,
+                                                     background_subdomain_token(property),
+                                                     message);
+  return true;
+}
+
+static bool background_subdomain_gradient(FILE* rsp, const char* property, char* message, void* context) {
+  struct background_subdomain_context* subdomain_context = context;
+  struct background_gradient_context gradient_context = { subdomain_context->background, false };
+  const struct subdomain_entry gradient_table[] = {
+    { PROPERTY_GRADIENT_COLOR_1, background_gradient_parse_color_1, &gradient_context },
+    { PROPERTY_GRADIENT_COLOR_2, background_gradient_parse_color_2, &gradient_context },
+    { PROPERTY_ANGLE,            background_gradient_parse_angle,   &gradient_context },
+  };
+  if (!dispatch_subdomain(rsp, property, message, gradient_table, array_count(gradient_table))) {
+    // HEAD parity: name only, up to the first '.' (see gradient branch).
+    const char* dot = memchr(property, '.', strlen(property));
+    size_t name_length = dot ? (size_t)(dot - property) : strlen(property);
+    respond(rsp,
+            "[!] Background: Invalid gradient property '%.*s'\n",
+            (int)name_length,
+            property);
+    subdomain_context->result = false;
+  } else {
+    subdomain_context->result = gradient_context.needs_refresh;
+  }
+  return true;
 }
 
 bool background_parse_sub_domain(struct background* background, FILE* rsp, struct token property, char* message) {
@@ -421,7 +561,7 @@ bool background_parse_sub_domain(struct background* background, FILE* rsp, struc
     struct token token = get_token(&message);
     ANIMATE(background_set_height,
             background,
-            background->bounds.size.height,
+            background->configured_height,
             token_to_int(token)            );
   }
   else if (token_equals(property, PROPERTY_CORNER_RADIUS)) {
@@ -492,57 +632,32 @@ bool background_parse_sub_domain(struct background* background, FILE* rsp, struc
                                                                   background->gradient_enabled));
   }
   else {
-    struct key_value_pair key_value_pair = get_key_value_pair(property.text,
-                                                              '.'           );
-    if (key_value_pair.key && key_value_pair.value) {
-      struct token subdom = {key_value_pair.key,strlen(key_value_pair.key)};
-      struct token entry = {key_value_pair.value,strlen(key_value_pair.value)};
-      if (token_equals(subdom, SUB_DOMAIN_SHADOW))
-        return shadow_parse_sub_domain(&background->shadow,
-                                       rsp,
-                                       entry,
-                                       message             );
-      else if (token_equals(subdom, SUB_DOMAIN_IMAGE)) {
-        return image_parse_sub_domain(&background->image, rsp, entry, message);
+    // Dotted properties dispatch on the first segment without mutating the
+    // token: dispatch_subdomain splits at the first '.' and passes the
+    // remainder as the entry. A trailing dot (empty remainder) is not a
+    // dotted property and falls to the invalid-property error, exactly as
+    // the old get_key_value_pair key/value check treated it.
+    char* dot = memchr(property.text, '.', property.length);
+    if (dot && dot != property.text + property.length - 1) {
+      struct background_subdomain_context subdomain_context = { background, false };
+      const struct subdomain_entry subdomain_table[] = {
+        { SUB_DOMAIN_SHADOW,       background_subdomain_shadow,       &subdomain_context },
+        { SUB_DOMAIN_IMAGE,        background_subdomain_image,        &subdomain_context },
+        { SUB_DOMAIN_COLOR,        background_subdomain_color,        &subdomain_context },
+        { SUB_DOMAIN_BORDER_COLOR, background_subdomain_border_color, &subdomain_context },
+        { SUB_DOMAIN_GRADIENT,     background_subdomain_gradient,     &subdomain_context },
+      };
+      if (dispatch_subdomain(rsp,
+                             property.text,
+                             message,
+                             subdomain_table,
+                             array_count(subdomain_table))) {
+        return subdomain_context.result;
       }
-      else if (token_equals(subdom, SUB_DOMAIN_COLOR)) {
-        return color_parse_sub_domain(&background->color, rsp, entry, message);
-      }
-      else if (token_equals(subdom, SUB_DOMAIN_BORDER_COLOR)) {
-        return color_parse_sub_domain(&background->border_color,
-                                      rsp,
-                                      entry,
-                                      message                   );
-      }
-      else if (token_equals(subdom, SUB_DOMAIN_GRADIENT)) {
-        struct key_value_pair gradient = get_key_value_pair(entry.text, '.');
-        struct token name = gradient.key
-                            ? (struct token){ gradient.key,
-                                              strlen(gradient.key) }
-                            : entry;
-        struct token token = get_token(&message);
-
-        if (token_equals(name, PROPERTY_GRADIENT_COLOR_1)) {
-          needs_refresh |= background_set_gradient_color_1(background,
-                                                           token_to_int(token));
-        }
-        else if (token_equals(name, PROPERTY_GRADIENT_COLOR_2)) {
-          needs_refresh |= background_set_gradient_color_2(background,
-                                                           token_to_int(token));
-        }
-        else if (token_equals(name, PROPERTY_ANGLE)) {
-          needs_refresh |= background_set_gradient_angle(background,
-                                                         token_to_float(token));
-        }
-        else {
-          respond(rsp, "[!] Background: Invalid gradient property '%s'\n", entry.text);
-          return false;
-        }
-        return needs_refresh;
-      }
-      else {
-        respond(rsp, "[!] Background: Invalid subdomain '%s'\n", subdom.text);
-      }
+      respond(rsp,
+              "[!] Background: Invalid subdomain '%.*s'\n",
+              (int)(dot - property.text),
+              property.text);
     }
     else {
       respond(rsp, "[!] Background: Invalid property '%s'\n", property.text);

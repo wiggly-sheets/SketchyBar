@@ -23,6 +23,13 @@ void tooltip_hide(struct tooltip* tooltip) {
   window_close(&tooltip->window);
 }
 
+// Safe on an unopened tooltip: window_close no-ops without an id and the text
+// was initialised by tooltip_init. Hotload destroys then re-inits.
+void tooltip_destroy(struct tooltip* tooltip) {
+  tooltip_hide(tooltip);
+  text_destroy(&tooltip->text);
+}
+
 void tooltip_show(struct tooltip* tooltip, struct bar_item* host, CGRect anchor) {
   tooltip_hide(tooltip);
   if (!host->tooltip || strlen(host->tooltip) == 0) return;
@@ -32,33 +39,21 @@ void tooltip_show(struct tooltip* tooltip, struct bar_item* host, CGRect anchor)
   uint32_t height = text_get_height(&tooltip->text) + TOOLTIP_PADDING;
   background_set_height(&tooltip->text.background, height);
 
-  CGPoint origin = anchor.origin;
-  if (g_bar_manager.position == POSITION_LEFT) {
-    // A side bar has no room above or below the item inside the strip, so the
-    // tooltip sits beside it instead.
-    origin.x += (int)anchor.size.height;
-    origin.y += ((int)anchor.size.height - (int)height) / 2;
-  } else if (g_bar_manager.position == POSITION_RIGHT) {
-    origin.x -= (int)width;
-    origin.y += ((int)anchor.size.height - (int)height) / 2;
-  } else {
-    origin.x += ((int)anchor.size.width - (int)width) / 2;
-    origin.y += (g_bar_manager.position == POSITION_BOTTOM
-                 ? -(int)height
-                 : anchor.size.height);
-  }
-
+  struct bar* bar = bar_manager_get_bar_by_point(&g_bar_manager, anchor.origin);
+  struct bar_geometry geometry = bar_manager_resolve_geometry(&g_bar_manager, bar);
   uint32_t did = 0, count = 0;
   CGGetDisplaysWithPoint(anchor.origin, 1, &did, &count);
-  if (count > 0) {
-    CGRect bounds = CGDisplayBounds(did);
-    if (origin.x + width > CGRectGetMaxX(bounds))
-      origin.x = CGRectGetMaxX(bounds) - width;
-    if (origin.x < bounds.origin.x) origin.x = bounds.origin.x;
-    if (origin.y + height > CGRectGetMaxY(bounds))
-      origin.y = CGRectGetMaxY(bounds) - height;
-    if (origin.y < bounds.origin.y) origin.y = bounds.origin.y;
-  }
+  CGRect bounds = count > 0 ? CGDisplayBounds(did) : CGRectNull;
+  // A side bar has no room above or below the item inside the strip, so the
+  // tooltip sits beside it; popup_anchor_for_item shares that fan-out.
+  // Item NULL: a popup-member host must not take the nested-popup branch;
+  // tooltips always anchor beside the host item (HEAD tooltip fan-out).
+  CGPoint origin = popup_anchor_for_item(NULL,
+                                         anchor,
+                                         &geometry,
+                                         bounds,
+                                         (CGSize) { width, height },
+                                         SLOT_CENTER              );
 
   window_open(&tooltip->window, (CGRect){origin, {width, height}});
   window_disable_shadow(&tooltip->window);

@@ -21,9 +21,14 @@ void group_init(struct group* group);
 void group_set_name(struct group* group, char* _name);
 void group_add_member(struct group* group, struct bar_item* item);
 void group_remove_member(struct group* group, struct bar_item* bar_item);
-uint32_t group_get_length(struct group* group, struct bar* bar);
+uint32_t group_get_length(struct group* group, struct bar* bar, bool vertical);
 
-void group_calculate_bounds(struct group* group, struct bar* bar, uint32_t y);
+// cross_centre is the container cross-axis centre (bar strip centre for bar
+// groups, cell centre for popup groups), consumed by the horizontal branch
+// only: the vertical branch ignores it and centres in the first window
+// width. vertical follows the container (bar side for bars,
+// !popup->horizontal for popups), never the global.
+void group_calculate_bounds(struct group* group, struct bar* bar, uint32_t cross_centre, bool vertical);
 void group_destroy(struct group* group);
 
 void group_serialize(struct group* group, char* indent, FILE* rsp);

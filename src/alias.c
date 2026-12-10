@@ -8,6 +8,8 @@
 struct menu_item {
   char* owner;
   char* name;
+  // Owner pid reported by MenuBarAgent, 0 when it is not known
+  pid_t pid;
 
   float x_pos;
   uint32_t wid;
@@ -83,6 +85,7 @@ static struct menu_item_list get_menubar_agent_item_list() {
     struct menu_item* menu_item = menu_item_list.menu_items + i;
     menu_item->owner = items[i].owner;
     menu_item->name = items[i].name;
+    menu_item->pid = items[i].pid;
     menu_item->x_pos = items[i].frame.origin.x;
     menu_item->wid = items[i].wid;
     menu_item->layer = 0;
@@ -102,9 +105,14 @@ struct menu_item_list get_menu_item_list() {
 
   CFArrayRef window_list = CGWindowListCopyWindowInfo(kCGWindowListOptionAll,
                                                       kCGNullWindowID        );
-  int window_count = CFArrayGetCount(window_list);
 
   struct menu_item_list menu_item_list;
+  if (!window_list) {
+    // The window server query failed: report no items instead of crashing
+    menu_item_list_init(&menu_item_list, 0);
+    return menu_item_list;
+  }
+  int window_count = CFArrayGetCount(window_list);
   menu_item_list_init(&menu_item_list, window_count);
 
   int item_count = 0;
@@ -268,7 +276,10 @@ static void alias_find_window(struct alias* alias) {
     alias->window.frame.size = item->bounds.size;
     alias->window.origin = item->bounds.origin;
 
-    pid_t source_pid = source_pid_for_window(item->bounds);
+    // MenuBarAgent items carry the owner pid already, so the accessibility
+    // scan only runs when it is not known.
+    pid_t source_pid = item->pid;
+    if (source_pid == 0) source_pid = source_pid_for_window(item->bounds);
     if (source_pid > 0) {
       alias->pid = source_pid;
     }

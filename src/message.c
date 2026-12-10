@@ -222,11 +222,27 @@ static void handle_domain_add(FILE* rsp, struct token domain, char* message) {
   } else if (command.length > 0) {
     if (bar_item->type == BAR_COMPONENT_GRAPH) {
       struct token width = get_token(&message);
-      graph_setup(&bar_item->graph, token_to_uint32t(width));
+      int width_value = token_to_int(width);
+      if (width.length == 0 || width_value <= 0) {
+        respond(rsp,
+                "[!] Add %s: Graph width must be positive\n",
+                name.text);
+        bar_manager_remove_item(&g_bar_manager, bar_item);
+        return;
+      }
+      graph_setup(&bar_item->graph, (uint32_t)width_value);
     }
     else if (bar_item->type == BAR_COMPONENT_SLIDER) {
       struct token width = get_token(&message);
-      slider_setup(&bar_item->slider, token_to_uint32t(width));
+      int width_value = token_to_int(width);
+      if (width.length == 0 || width_value <= 0) {
+        respond(rsp,
+                "[!] Add %s: Slider width must be positive\n",
+                name.text);
+        bar_manager_remove_item(&g_bar_manager, bar_item);
+        return;
+      }
+      slider_setup(&bar_item->slider, (uint32_t)width_value);
     }
     else if (bar_item->type == BAR_COMPONENT_RING) {
       struct token diameter = get_token(&message);
@@ -241,18 +257,6 @@ static void handle_domain_add(FILE* rsp, struct token domain, char* message) {
       ring_setup(&bar_item->ring, (uint32_t)diameter_value);
     }
     else if (bar_item->type == BAR_COMPONENT_ALIAS) {
-      char* tmp_name = string_copy(name.text);
-      struct key_value_pair key_value_pair = get_key_value_pair(tmp_name, ',');
-      if (!key_value_pair.key || !key_value_pair.value)
-        alias_setup(&bar_item->alias, token_to_string(name), NULL);
-      else
-        alias_setup(&bar_item->alias,
-                    string_copy(key_value_pair.key),
-                    string_copy(key_value_pair.value));
-
-      free(tmp_name);
-    }
-    else if (bar_item->type == BAR_COMPONENT_SLIDER) {
       char* tmp_name = string_copy(name.text);
       struct key_value_pair key_value_pair = get_key_value_pair(tmp_name, ',');
       if (!key_value_pair.key || !key_value_pair.value)
@@ -293,9 +297,13 @@ static void handle_domain_add(FILE* rsp, struct token domain, char* message) {
         if (bar_items && count > 0) {
           for (int i = 0; i < count; i++) {
             if (first) {
-              if (bar_items[i]->position == POSITION_POPUP) {
-                popup_add_item(&bar_items[i]->parent->popup, bar_item);
-                bar_item->position = POSITION_POPUP;
+              if (bar_items[i]->position == SLOT_POPUP) {
+                if (bar_items[i]->parent) {
+                  popup_add_item(&bar_items[i]->parent->popup, bar_item);
+                  bar_item->position = SLOT_POPUP;
+                } else {
+                  respond(rsp, "[!] Add (Group) %s: Member '%s' has no popup host\n", bar_item->name, bar_items[i]->name);
+                }
               }
               first = false;
             }
@@ -311,7 +319,7 @@ static void handle_domain_add(FILE* rsp, struct token domain, char* message) {
     }
   }
 
-  if (position.text[0] == POSITION_POPUP) {
+  if (position.text[0] == SLOT_POPUP) {
     char* pair = string_copy(position.text);
     struct key_value_pair key_value_pair = get_key_value_pair(pair, '.');
     if (key_value_pair.key && key_value_pair.value) {
@@ -400,10 +408,16 @@ static bool handle_domain_bar(FILE *rsp, struct token domain, char *message) {
     if (token_equals(state, "current")) {
       adid = display_active_display_adid();
 
-      if (adid > 0 && adid <= g_bar_manager.bar_count)
+      // bars[] is sparse (only selected arrangement indices have bars),
+      // so index by adid-1 is wrong; find the bar by adid. adid == 0
+      // keeps the existing no-bar path below.
+      struct bar* current_bar = adid > 0
+                                ? bar_manager_find_bar_by_adid(&g_bar_manager, adid)
+                                : NULL;
+      if (current_bar)
         needs_refresh = bar_manager_set_hidden(&g_bar_manager,
                                                adid,
-                                               !g_bar_manager.bars[adid - 1]->hidden);
+                                               !current_bar->hidden);
       else
         printf("No bar on display %u \n", adid);
     } else needs_refresh = bar_manager_set_hidden(&g_bar_manager,
@@ -439,24 +453,56 @@ static bool handle_domain_bar(FILE *rsp, struct token domain, char *message) {
                                                                   g_bar_manager.sticky));
   } else if (token_equals(command, PROPERTY_DISPLAY)) {
     struct token display = get_token(&message);
+    // display_selector_parse splits on commas in place (token_split writes
+    // '\0' over each comma), so copy the token before parsing and print the
+    // copy in errors; printing display.text after parse truncates at the
+    // first comma.
+    char* display_text = token_to_string(display);
 
-    uint32_t display_pattern = 0;
-    uint32_t count;
-    char** list = token_split(display, ',', &count);
-    if (list && count > 0) {
-      for (int i = 0; i < count; i++) {
-        if (strcmp(list[i], ARGUMENT_DISPLAY_ALL) == 0) {
-          display_pattern = DISPLAY_ALL_PATTERN;
-        } else if (strcmp(list[i], ARGUMENT_DISPLAY_MAIN) == 0) {
-          display_pattern = DISPLAY_MAIN_PATTERN;
-        }
-        else {
-          display_pattern |= 1 << (strtoul(list[i], NULL, 0) - 1);
+    bool selector_error = false;
+    uint32_t selector = display_selector_parse(display, &selector_error);
+    if (selector_error || selector == DISPLAY_SELECTOR_NONE) {
+      respond(rsp, "[!] Bar: Invalid display '%s'\n",
+                   display_text ? display_text : "");
+    } else {
+      // Map the selector onto the pattern space bar_manager_set_displays
+      // expects: all -> every bit, main -> 0, pure index bits pass through.
+      // The pattern space cannot represent main+index (main is pattern 0,
+      // indistinguishable from "no bits"), so a list containing main next
+      // to any other effective token (index bits, all, or notched) is
+      // rejected below instead of silently dropping main. all+index is
+      // fine (UINT32_MAX already includes main), main alone and duplicate
+      // main,main are fine. Single tokens keep exact HEAD parity:
+      // all -> DISPLAY_ALL_PATTERN, main -> DISPLAY_MAIN_PATTERN (0),
+      // N -> 1u << (N - 1), notched -> resolved index bit or error below.
+      // Notched resolves against the live bars; when no notched bar exists
+      // there is no index bit to set, so reject instead of applying the
+      // main pattern (0) by mistake.
+      bool mixed_main = (selector & DISPLAY_SELECTOR_MAIN) != 0
+                        && (selector & (DISPLAY_SELECTOR_ALL
+                                        | DISPLAY_SELECTOR_NOTCHED
+                                        | DISPLAY_SELECTOR_INDEX_MASK)) != 0;
+      bool notched_missing = false;
+      uint32_t display_pattern;
+      if (selector & DISPLAY_SELECTOR_ALL) {
+        display_pattern = DISPLAY_ALL_PATTERN;
+      } else {
+        display_pattern = selector & DISPLAY_SELECTOR_INDEX_MASK;
+        if (selector & DISPLAY_SELECTOR_NOTCHED) {
+          uint32_t notched = display_selector_resolve(DISPLAY_SELECTOR_NOTCHED,
+                                                      &g_bar_manager);
+          if (notched == 0) notched_missing = true;
+          else display_pattern |= notched;
         }
       }
-      free(list);
+      if (mixed_main || notched_missing) {
+        respond(rsp, "[!] Bar: Invalid display '%s'\n",
+                     display_text ? display_text : "");
+      } else {
+        needs_refresh = bar_manager_set_displays(&g_bar_manager, display_pattern);
+      }
     }
-    needs_refresh = bar_manager_set_displays(&g_bar_manager, display_pattern);
+    if (display_text) free(display_text);
   } else if (token_equals(command, PROPERTY_POSITION)) {
     struct token position = get_token(&message);
     if (position.length > 0 && bar_manager_position_valid(position.text[0])) {
@@ -606,8 +652,13 @@ static void handle_domain_move(FILE* rsp, struct token domain, char* message) {
 }
 
 static void handle_domain_order(FILE* rsp, struct token domain, char* message) {
-  struct bar_item* ordering[g_bar_manager.bar_item_count];
-  memset(ordering, 0, sizeof(struct bar_item*)*g_bar_manager.bar_item_count);
+  // A zero-length VLA is undefined; one slot is enough when there is
+  // nothing to order.
+  uint32_t ordering_capacity = g_bar_manager.bar_item_count
+                               ? g_bar_manager.bar_item_count
+                               : 1;
+  struct bar_item* ordering[ordering_capacity];
+  memset(ordering, 0, sizeof(struct bar_item*)*ordering_capacity);
 
   uint32_t count = 0;
   struct token name = get_token(&message);
@@ -615,6 +666,22 @@ static void handle_domain_order(FILE* rsp, struct token domain, char* message) {
     int index = bar_manager_get_item_index_for_name(&g_bar_manager, name.text);
     if (index < 0) {
       respond(rsp, "[!] Order: Item '%s' not found\n", name.text);
+      name = get_token(&message);
+      continue;
+    }
+    // ordering is a VLA of bar_item_count entries: a repeated name must
+    // not write past it (dedupe), and the cap guards the write regardless.
+    bool duplicate = false;
+    for (uint32_t i = 0; i < count; i++) {
+      if (ordering[i] == g_bar_manager.bar_items[index]) duplicate = true;
+    }
+    if (duplicate) {
+      respond(rsp, "[!] Order: Duplicate item '%s'\n", name.text);
+      name = get_token(&message);
+      continue;
+    }
+    if (count >= g_bar_manager.bar_item_count) {
+      respond(rsp, "[!] Order: Too many items\n");
       name = get_token(&message);
       continue;
     }

@@ -19,6 +19,13 @@ pid_t source_pid_for_window(CGRect window_bounds);
 // Returns NULL if not found. Caller must free the returned string.
 char* source_name_for_window(CGRect window_bounds);
 
+// Accessibility helpers shared with the MenuBarAgent reader.
+// ax_copy_children returns a reference the caller has to release.
+// Each helper sets a short messaging timeout on the element before querying.
+bool ax_copy_frame(AXUIElementRef element, CGRect* out_frame);
+CFArrayRef ax_copy_children(AXUIElementRef element);
+bool ax_element_enabled(AXUIElementRef element);
+
 // Initialize the source PID cache (call once at startup)
 void source_pid_cache_init(void);
 

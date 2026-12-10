@@ -1,9 +1,13 @@
 #include "image.h"
 #include "misc/helpers.h"
+
+#include <math.h>
 #include "shadow.h"
 #include "workspace.h"
 #include "media.h"
 #include "animation.h"
+
+static bool image_reload_symbol(struct image* image);
 
 void image_init(struct image* image) {
   image->enabled = false;
@@ -12,6 +16,7 @@ void image_init(struct image* image) {
   image->bounds = CGRectNull;
   image->size = CGSizeZero;
   image->scale = 1.0;
+  image->rotation = 0;
   image->path = NULL;
   image->corner_radius = 0;
   image->border_width = 0;
@@ -46,54 +51,67 @@ bool image_set_link(struct image* image, struct image* link) {
 bool image_load(struct image* image, char* path, FILE* rsp) {
   if (!path) return false;
   char* app = string_copy(path);
-  if (image->path) free(image->path);
-  image->path = string_copy(path);
-  // Frees a path that starts with ~, so only image->path is read below.
+  // Frees a path that starts with ~, so only the app copy is read below;
+  // image->path is assigned only at each branch's success point.
   char* res_path = resolve_path(path);
   CGImageRef new_image_ref = NULL;
   float scale = 1.f;
 
-  struct key_value_pair app_kv = get_key_value_pair(app, '.');
-  if (app_kv.key && app_kv.value && strcmp(app_kv.key, "app") == 0) {
-    CGImageRef app_icon = workspace_icon_for_app(app_kv.value);
+  // Parse read-only: get_key_value_pair would mutate app at the dot,
+  // corrupting path comparisons, stored path, and serialize/reload later.
+  const char* app_dot = strchr(app, '.');
+  size_t app_key_length = app_dot ? (size_t)(app_dot - app) : strlen(app);
+  const char* app_value = (app_dot && app_dot[1]) ? app_dot + 1 : NULL;
+  if (app_value && app_key_length == 3 && strncmp(app, "app", 3) == 0) {
+    CGImageRef app_icon = workspace_icon_for_app((char*)app_value);
     scale = workspace_get_scale();
     scale *= scale;
     if (app_icon) new_image_ref = app_icon;
     else {
-      respond(rsp, "[!] Image: Invalid application name: '%s'\n", app_kv.value);
+      respond(rsp, "[!] Image: Invalid application name: '%s'\n", app_value);
       free(res_path);
       free(app);
       return false;
     }
-  } else if (app_kv.key && app_kv.value && strcmp(app_kv.key, "space") == 0) {
-    uint32_t sid = atoi(app_kv.value);
+  } else if (app_value && app_key_length == 5 && strncmp(app, "space", 5) == 0) {
+    uint32_t sid = atoi(app_value);
     CGImageRef space_img = space_capture(sid);
     if (space_img) new_image_ref = space_img;
     else {
-      respond(rsp, "[!] Image: Invalid Space ID: '%s'\n", app_kv.value);
+      respond(rsp, "[!] Image: Invalid Space ID: '%s'\n", app_value);
       free(res_path);
       free(app);
       return false;
     }
-  } else if (strcmp(image->path, "media.artwork") == 0) {
+  } else if (strcmp(app, "media.artwork") == 0) {
+    if (image->path) free(image->path);
+    image->path = string_copy(app);
+    if (image->symbol_name) { free(image->symbol_name); image->symbol_name = NULL; }
     free(res_path);
     free(app);
     begin_receiving_media_events();
     return image_set_link(image, &g_bar_manager.current_artwork);
-  } else if (strncmp(path, "sf.", 3) == 0) {
-    char* sym_name = path + 3;
+  } else if (strncmp(app, "sf.", 3) == 0) {
+    char* sym_name = app + 3;
+    // Keep the old symbol state until the new symbol actually renders; one
+    // render path (image_reload_symbol) also honours symbol_color/mode and
+    // keeps the user-set percentage instead of resetting it.
+    char* old_symbol_name = image->symbol_name;
     image->symbol_name = string_copy(sym_name);
-    image->symbol_percentage = 1.0;
-    CGImageRef sym_img = symbol_create_image(sym_name, 1.0, IMAGE_SYMBOL_MODE_AUTOMATIC, 32.0, 0, false);
-    if (sym_img) {
-      new_image_ref = sym_img;
-      scale = 1.f;
-    } else {
+    if (!image_reload_symbol(image)) {
+      free(image->symbol_name);
+      image->symbol_name = old_symbol_name;
       respond(rsp, "[!] Image: Invalid SF Symbol name: '%s'\n", sym_name);
       free(res_path);
       free(app);
       return false;
     }
+    free(old_symbol_name);
+    if (image->path) free(image->path);
+    image->path = string_copy(app);
+    free(res_path);
+    free(app);
+    return true;
   } else if (file_exists(res_path)) {
     CGDataProviderRef data_provider = CGDataProviderCreateWithFilename(res_path);
     if (data_provider) {
@@ -110,7 +128,7 @@ bool image_load(struct image* image, char* path, FILE* rsp) {
       }
       CFRelease(data_provider);
     } else {
-      respond(rsp, "[!] Image: Invalid Image Format: '%s'\n", app_kv.value);
+      respond(rsp, "[!] Image: Invalid Image Format: '%s'\n", res_path);
       free(res_path);
       free(app);
       return false;
@@ -129,6 +147,11 @@ bool image_load(struct image* image, char* path, FILE* rsp) {
   }
 
   if (new_image_ref) {
+    // SF loads return above; clear stale symbol on every other success so a
+    // later percentage change cannot resurrect it. Failed loads keep it.
+    if (image->path) free(image->path);
+    image->path = string_copy(app);
+    if (image->symbol_name) { free(image->symbol_name); image->symbol_name = NULL; }
     image_set_image(image,
                     new_image_ref,
                     (CGRect){{0,0},
@@ -137,9 +160,11 @@ bool image_load(struct image* image, char* path, FILE* rsp) {
                     true                                        );
   }
   else {
-    if (new_image_ref) CFRelease(new_image_ref);
     printf("Could not open image file at: %s\n", res_path);
     fprintf(rsp, "Could not open image file at: %s\n", res_path);
+    free(res_path);
+    free(app);
+    return false;
   }
 
   free(res_path);
@@ -162,6 +187,7 @@ static bool image_data_equals(struct image* image, CFDataRef new_data_ref) {
   return equals;
 }
 
+// Precondition: dest must already be destroyed/cleared; image_copy does not free dest contents, matching text_copy/badge_copy.
 void image_copy(struct image* image, CGImageRef source) {
   if (source) image->image_ref = CGImageCreateCopy(source);
 }
@@ -254,10 +280,6 @@ bool image_set_rotation(struct image* image, float rotation) {
 
 static bool image_reload_symbol(struct image* image) {
   if (!image->symbol_name) return false;
-  if (image->image_ref) CGImageRelease(image->image_ref);
-  if (image->data_ref) CFRelease(image->data_ref);
-  image->image_ref = NULL;
-  image->data_ref = NULL;
 
   CGImageRef sym_img = symbol_create_image(image->symbol_name,
                                           image->symbol_percentage,
@@ -267,14 +289,14 @@ static bool image_reload_symbol(struct image* image) {
                                           image->has_symbol_color);
   if (!sym_img) return false;
 
-  image->image_ref = sym_img;
-  image->data_ref = CGDataProviderCopyData(CGImageGetDataProvider(sym_img));
-  image->enabled = true;
-  image->size.width = (float)CGImageGetHeight(sym_img) / 32.0f;
-  image->size.height = (float)CGImageGetHeight(sym_img) / 32.0f;
-  image->bounds = ( CGRect){{0, 0},
-                              {image->size.width * image->scale,
-                               image->size.height * image->scale}};
+  // Same sizing as the load path (scale 1 for symbols): pixel dimensions.
+  // image_set_image owns the old ref releases and bounds bookkeeping.
+  image_set_image(image,
+                  sym_img,
+                  (CGRect){{0,0},
+                           {CGImageGetWidth(sym_img),
+                            CGImageGetHeight(sym_img)}},
+                  true);
   return true;
 }
 
@@ -331,7 +353,8 @@ CGContextRestoreGState(context);
     CGFloat cx = image->bounds.origin.x + image->bounds.size.width / 2.0;
     CGFloat cy = image->bounds.origin.y + image->bounds.size.height / 2.0;
     CGContextTranslateCTM(context, cx, cy);
-    CGContextRotateCTM(context, image->rotation);
+    // Stored and serialized in degrees; Core Graphics takes radians.
+    CGContextRotateCTM(context, image->rotation * M_PI / 180.);
     CGContextTranslateCTM(context, -cx, -cy);
   }
   if (image->bounds.size.height > 2*image->corner_radius
@@ -394,6 +417,7 @@ void image_clear_pointers(struct image* image) {
   image->data_ref = NULL;
   image->path = NULL;
   image->symbol_name = NULL;
+  image->link = NULL;
 }
 
 void image_destroy(struct image* image) {
@@ -486,12 +510,12 @@ bool image_parse_sub_domain(struct image* image, FILE* rsp, struct token propert
     if (val < 0.0f) val = 0.0f;
     if (val > 1.0f) val = 1.0f;
     image->symbol_percentage = val;
-    if (image->symbol_name) image_reload_symbol(image);
+    if (image->symbol_name) needs_refresh = image_reload_symbol(image);
   }
   else if (token_equals(property, PROPERTY_SYMBOL_COLOR)) {
     image->symbol_color = token_to_uint32t(get_token(&message));
     image->has_symbol_color = true;
-    if (image->symbol_name) image_reload_symbol(image);
+    if (image->symbol_name) needs_refresh = image_reload_symbol(image);
   }
   else if (token_equals(property, PROPERTY_SYMBOL_MODE)) {
     struct token mode_token = get_token(&message);
@@ -501,7 +525,7 @@ bool image_parse_sub_domain(struct image* image, FILE* rsp, struct token propert
       image->symbol_mode = IMAGE_SYMBOL_MODE_COLOR;
     else if (token_equals(mode_token, "draw"))
       image->symbol_mode = IMAGE_SYMBOL_MODE_DRAW;
-    if (image->symbol_name) image_reload_symbol(image);
+    if (image->symbol_name) needs_refresh = image_reload_symbol(image);
   }
   else if (token_equals(property, PROPERTY_ROTATION)) {
     ANIMATE_FLOAT(image_set_rotation,

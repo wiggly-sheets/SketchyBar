@@ -3,6 +3,7 @@
 #include "bar_item.h"
 #include "animation.h"
 #include "tooltip.h"
+#include "display_selection.h"
 
 struct volume_info;
 
@@ -16,21 +17,12 @@ typedef CLOCK_CALLBACK(clock_callback);
 #define TOPMOST_LEVEL_MENU   'm'
 #define TOPMOST_LEVEL_ALL    'a'
 
-// A display selector names the displays a bar property applies to. The low bits
-// are arrangement indices, the high bits are keywords that only resolve against
-// a live display, because the notch and the main display move between indices.
-#define DISPLAY_SELECTOR_NONE      0u
-#define DISPLAY_SELECTOR_MAX_INDEX 29
-#define DISPLAY_SELECTOR_NOTCHED (1u << 29)
-#define DISPLAY_SELECTOR_MAIN    (1u << 30)
-#define DISPLAY_SELECTOR_ALL     (1u << 31)
-
-// Enabled and disabled are tracked apart so that a scoped write can carve a
-// display out of a broader one. Clearing an index bit out of "all" would leave
-// the "all" keyword standing and match every display again.
-struct display_selection {
-  uint32_t enabled;
-  uint32_t disabled;
+struct bar_geometry {
+  bool vertical;
+  bool rotated;
+  CGFloat thickness;
+  CGFloat cross_inset;
+  enum bar_side side;
 };
 
 struct bar_manager {
@@ -64,7 +56,6 @@ struct bar_manager {
   uint32_t notch_display_height;
   uint32_t active_adid;
   uint32_t space_change_adid;
-  uint32_t window_level;
 
   struct bar** bars;
   uint32_t bar_count;
@@ -116,13 +107,6 @@ bool bar_manager_bar_belongs_on_space(struct bar_manager* bar_manager, struct ba
 bool bar_manager_update_shown(struct bar_manager* bar_manager);
 uint32_t bar_manager_window_level(struct bar_manager* bar_manager, struct bar* bar);
 
-uint32_t display_selector_parse(struct token token, bool* error);
-bool display_selector_matches(uint32_t selector, struct bar* bar);
-
-void display_selection_apply(struct bar_manager* bar_manager, struct display_selection* selection, uint32_t selector, bool enable);
-bool display_selection_matches(struct display_selection* selection, struct bar* bar);
-bool display_selection_covers(struct display_selection* selection, uint32_t selector);
-void display_selection_format(struct display_selection* selection, char* buffer, size_t length);
 bool bar_manager_set_notch_width(struct bar_manager* bar_manager, uint32_t width);
 bool bar_manager_set_notch_offset(struct bar_manager* bar_manager, uint32_t offset);
 bool bar_manager_set_notch_display_height(struct bar_manager* bar_manager, uint32_t offset);
@@ -134,8 +118,11 @@ struct popup* bar_manager_get_popup_by_point(struct bar_manager* bar_manager, CG
 struct bar_item* bar_manager_get_item_by_wid(struct bar_manager* bar_manager, uint32_t wid, struct window** window_out);
 struct popup* bar_manager_get_popup_by_wid(struct bar_manager* bar_manager, uint32_t wid);
 struct bar* bar_manager_get_bar_by_wid(struct bar_manager* bar_manager, uint32_t wid);
+struct bar* bar_manager_find_bar_by_adid(struct bar_manager* bar_manager, uint32_t adid);
 int bar_manager_get_item_index_for_name(struct bar_manager* bar_manager, char* name);
-uint32_t bar_manager_length_for_bar_side(struct bar_manager* bar_manager, struct bar* bar, char side);
+uint32_t bar_manager_length_for_bar_side(struct bar_manager* bar_manager, struct bar* bar, char slot, const struct bar_geometry* geometry);
+void bar_manager_item_extent(struct bar_item* bar_item, const struct bar_geometry* geometry, CGFloat* along, CGFloat* cross, CGFloat* advance);
+struct bar_geometry bar_manager_resolve_geometry(struct bar_manager* bar_manager, struct bar* bar);
 bool bar_manager_mouse_over_any_popup(struct bar_manager* bar_manager);
 bool bar_manager_mouse_over_any_bar(struct bar_manager* bar_manager);
 

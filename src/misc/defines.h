@@ -121,13 +121,11 @@
 #define PROPERTY_PERCENTAGE                    "percentage"
 #define PROPERTY_SYMBOL_COLOR                   "symbol_color"
 #define PROPERTY_SYMBOL_MODE                    "symbol_mode"
-#define PROPERTY_VALUE                         "value"
 #define PROPERTY_MAX_CHARS                     "max_chars"
 #define PROPERTY_MARKUP                        "markup"
 #define PROPERTY_CHIN                          "chin"
 #define PROPERTY_FLOW                          "flow"
 #define SUB_DOMAIN_SHAPE                       "shape"
-#define ARGUMENT_RECT                          "rect"
 #define ARGUMENT_ROUND_RECT                    "round_rect"
 #define ARGUMENT_LINE                          "line"
 #define ARGUMENT_CIRCLE                        "circle"
@@ -135,7 +133,6 @@
 #define DOMAIN_DISPLAY                         "--display"
 
 #define DOMAIN_BAR                             "--bar"
-#define PROPERTY_POSITION                      "position"
 #define PROPERTY_MARGIN                        "margin"
 #define PROPERTY_DISPLAY                       "display"
 #define PROPERTY_SPACE                         "space"
@@ -211,14 +208,8 @@
 #define ARGUMENT_WINDOW                        "window"
 #define ARGUMENT_MENU                          "menu"
 
-#define POSITION_TOP          't'
-#define POSITION_BOTTOM       'b'
-#define POSITION_LEFT         'l'
-#define POSITION_RIGHT        'r'
-#define POSITION_CENTER       'c'
-#define POSITION_POPUP        'p'
-#define POSITION_CENTER_LEFT  'q'
-#define POSITION_CENTER_RIGHT 'e'
+enum bar_side { BAR_SIDE_TOP = 't', BAR_SIDE_BOTTOM = 'b', BAR_SIDE_LEFT = 'l', BAR_SIDE_RIGHT = 'r' };
+enum item_slot { SLOT_LEFT = 'l', SLOT_CENTER = 'c', SLOT_CENTER_LEFT = 'q', SLOT_CENTER_RIGHT = 'e', SLOT_POPUP = 'p', SLOT_RIGHT = 'r' };
 
 #define TYPE_GRAPH  "graph"
 #define TYPE_RING  "ring"
