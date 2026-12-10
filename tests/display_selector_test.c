@@ -3,23 +3,11 @@
 #include "bar_manager.h"
 #include "mach.h"
 
+#include <CoreGraphics/CoreGraphics.h>
 #include <stdio.h>
 #include <string.h>
 
-int g_connection;
-CFTypeRef g_transaction;
-int g_space_management_mode;
-struct bar_manager g_bar_manager;
-struct mach_server g_mach_server;
-void *g_workspace_context;
-char g_name[256];
-char g_config_file[4096];
-char g_lock_file[MAXLEN];
-bool g_volume_events;
-bool g_brightness_events;
-int64_t g_disable_capture;
-pid_t g_pid;
-CGError (*SBSLSTransactionAddPostDecodeAction)(CFTypeRef, void (^)()) = NULL;
+#include "test_stubs.h"
 
 static int failures;
 
@@ -57,15 +45,304 @@ int main(void) {
   parse("1,bogus", &error);
   expect(error, "one bad entry rejects the list");
 
-  struct display_selection selection = { DISPLAY_SELECTOR_ALL, DISPLAY_SELECTOR_NONE };
+  /* Selections store explicit index bits plus keyword masks matched
+     dynamically per bar: format prints keywords first, then indices,
+     disabled entries carry "!", and "off" only when nothing is enabled. */
   char formatted[128];
-  display_selection_format(&selection, formatted, sizeof(formatted));
-  expect(strcmp(formatted, "on") == 0, "format on");
 
-  struct display_selection scoped = { DISPLAY_SELECTOR_MAIN | (1u << 1),
-                                      DISPLAY_SELECTOR_NOTCHED };
+  struct display_selection off = { DISPLAY_SELECTOR_NONE, DISPLAY_SELECTOR_NONE };
+  display_selection_format(&off, formatted, sizeof(formatted));
+  expect(strcmp(formatted, "off") == 0, "format off");
+
+  struct display_selection off_scoped = { DISPLAY_SELECTOR_NONE, 1u << 1 };
+  display_selection_format(&off_scoped, formatted, sizeof(formatted));
+  expect(strcmp(formatted, "off") == 0, "format off when enabled empty");
+
+  struct display_selection all = { DISPLAY_SELECTOR_NONE,
+                                   DISPLAY_SELECTOR_NONE,
+                                   DISPLAY_SELECTOR_ALL,
+                                   DISPLAY_SELECTOR_NONE };
+  display_selection_format(&all, formatted, sizeof(formatted));
+  expect(strcmp(formatted, "on") == 0, "format pure all as on (HEAD compat)");
+  error = false;
+  expect(parse("all", &error) == DISPLAY_SELECTOR_ALL && !error,
+         "parse all keyword unchanged");
+  error = false;
+  expect(parse("on", &error) == DISPLAY_SELECTOR_ALL && !error,
+         "parse on maps to ALL (serialize compat)");
+
+  struct display_selection scoped = { (1u << 0) | (1u << 1), 1u << 2 };
   display_selection_format(&scoped, formatted, sizeof(formatted));
-  expect(strcmp(formatted, "main,2,!notched") == 0, "format scoped");
+  expect(strcmp(formatted, "1,2,!3") == 0, "format scoped indices");
+
+  error = false;
+  struct display_selection round_trip = { parse("1,3", &error),
+                                          DISPLAY_SELECTOR_NONE };
+  display_selection_format(&round_trip, formatted, sizeof(formatted));
+  expect(strcmp(formatted, "1,3") == 0 && !error, "format parse round trip");
+
+  /* Apply/covers agreement against fake bars. resolve() iterates the live
+     bars in the manager, and matches() reads only adid/did, so no WindowServer
+     or NSScreen enumeration is needed for index and ALL selectors. MAIN
+     resolves through did == CGMainDisplayID(). NOTCHED cannot be faked:
+     workspace_display_notch_height() reads NSScreen safeAreaInsets for a real
+     builtin did (src/workspace.m), so a fake did is never notched; MAIN hits
+     the same keyword-through-matches() resolution path as NOTCHED. */
+  uint32_t main_did = CGMainDisplayID();
+  struct bar other_bar = { 0 };
+  other_bar.adid = 1;
+  other_bar.did = main_did + 1000003u;
+  struct bar main_bar = { 0 };
+  main_bar.adid = 2;
+  main_bar.did = main_did;
+  struct bar* fake_bars[2] = { &other_bar, &main_bar };
+  struct bar_manager mgr = { 0 };
+  mgr.bars = fake_bars;
+  mgr.bar_count = 2;
+
+  expect(display_selector_resolve(DISPLAY_SELECTOR_MAIN, &mgr) == (1u << 1),
+         "resolve main to its bar index");
+  expect(display_selector_resolve(DISPLAY_SELECTOR_ALL, &mgr)
+         == ((1u << 0) | (1u << 1)), "resolve all to live bar indices");
+
+  struct display_selection sel = { DISPLAY_SELECTOR_NONE, DISPLAY_SELECTOR_NONE };
+  display_selection_apply(&mgr, &sel, DISPLAY_SELECTOR_ALL, true);
+  expect(sel.enabled == DISPLAY_SELECTOR_NONE
+         && sel.enabled_keywords == DISPLAY_SELECTOR_ALL
+         && sel.disabled == DISPLAY_SELECTOR_NONE
+         && sel.disabled_keywords == DISPLAY_SELECTOR_NONE,
+         "apply all stores ALL keyword, no index bits");
+
+  /* (a) Off for display index 2 only. */
+  display_selection_apply(&mgr, &sel, 1u << 1, false);
+  expect(sel.enabled == DISPLAY_SELECTOR_NONE && sel.disabled == (1u << 1),
+         "apply off display 2 adds disabled index, ALL keyword stays");
+  expect(!display_selection_covers(&mgr, &sel, 1u << 1),
+         "covers display 2 after applying off");
+  expect(display_selection_covers(&mgr, &sel, 1u << 0),
+         "covers display 1 after applying off to display 2");
+
+  /* (b) Regression: a keyword resolving to display 2 must not report covered
+     just because other displays are on. */
+  expect(!display_selection_covers(&mgr, &sel, DISPLAY_SELECTOR_MAIN),
+         "covers main keyword resolving to display 2 after off");
+
+  /* (c) All on covers every single index. */
+  struct display_selection all_sel = { DISPLAY_SELECTOR_NONE,
+                                       DISPLAY_SELECTOR_NONE };
+  display_selection_apply(&mgr, &all_sel, DISPLAY_SELECTOR_ALL, true);
+  expect(display_selection_covers(&mgr, &all_sel, 1u << 0), "all covers index 1");
+  expect(display_selection_covers(&mgr, &all_sel, 1u << 1), "all covers index 2");
+  expect(display_selection_covers(&mgr, &all_sel, DISPLAY_SELECTOR_MAIN),
+         "all covers main");
+  expect(display_selection_covers(&mgr, &all_sel, DISPLAY_SELECTOR_ALL),
+         "all covers all");
+
+  /* (d) Main only. */
+  struct display_selection main_sel = { DISPLAY_SELECTOR_NONE,
+                                        DISPLAY_SELECTOR_NONE };
+  display_selection_apply(&mgr, &main_sel, DISPLAY_SELECTOR_MAIN, true);
+  expect(main_sel.enabled == DISPLAY_SELECTOR_NONE
+         && main_sel.enabled_keywords == DISPLAY_SELECTOR_MAIN
+         && main_sel.disabled == DISPLAY_SELECTOR_NONE,
+         "apply main stores MAIN keyword only");
+  expect(display_selection_covers(&mgr, &main_sel, 1u << 1),
+         "main covers main display index");
+  expect(!display_selection_covers(&mgr, &main_sel, 1u << 0),
+         "main does not cover other display");
+  expect(display_selection_covers(&mgr, &main_sel, DISPLAY_SELECTOR_MAIN),
+         "main covers main keyword");
+
+  /* Keyword storage checks for the cases above: keywords are stored as
+     keywords (no resolved index bits), indices stay explicit. */
+  expect(sel.enabled == DISPLAY_SELECTOR_NONE
+         && sel.enabled_keywords == DISPLAY_SELECTOR_ALL
+         && sel.disabled == (1u << 1)
+         && sel.disabled_keywords == DISPLAY_SELECTOR_NONE,
+         "all then off display 2 stores ALL keyword plus disabled index");
+  expect(main_sel.enabled == DISPLAY_SELECTOR_NONE
+         && main_sel.enabled_keywords == DISPLAY_SELECTOR_MAIN,
+         "apply main stores keyword only, no stale index bit");
+
+
+  /* (e) Hot-plug: an "all" selection made with one bar matches a bar that
+     appears later, via the stored ALL keyword. */
+  struct bar_manager hot_mgr = { 0 };
+  hot_mgr.bars = fake_bars;
+  hot_mgr.bar_count = 1;
+  struct display_selection hot_sel = { DISPLAY_SELECTOR_NONE,
+                                       DISPLAY_SELECTOR_NONE };
+  display_selection_apply(&hot_mgr, &hot_sel, DISPLAY_SELECTOR_ALL, true);
+  expect(display_selection_matches(&hot_sel, &other_bar),
+         "all matches the bar that existed at apply time");
+  hot_mgr.bar_count = 2;
+  expect(display_selection_matches(&hot_sel, &main_bar),
+         "hot-plugged bar inherits all selection");
+  expect(display_selection_covers(&hot_mgr, &hot_sel, DISPLAY_SELECTOR_ALL),
+         "all covers after hot-plug");
+
+  /* (f) Main swap: the stored MAIN keyword follows the main display to its
+     new bar; the former main display no longer matches. */
+  struct display_selection swap_sel = { DISPLAY_SELECTOR_NONE,
+                                        DISPLAY_SELECTOR_NONE };
+  display_selection_apply(&mgr, &swap_sel, DISPLAY_SELECTOR_MAIN, true);
+  expect(display_selection_matches(&swap_sel, &main_bar)
+         && !display_selection_matches(&swap_sel, &other_bar),
+         "main matches main bar before swap");
+  main_bar.did = other_bar.did;
+  other_bar.did = main_did;
+  expect(display_selection_matches(&swap_sel, &other_bar)
+         && !display_selection_matches(&swap_sel, &main_bar),
+         "main keyword follows main swap");
+  main_bar.did = main_did;
+  other_bar.did = main_did + 1000003u;
+
+  /* (g) Notched stored before any notched bar exists: keyword persists,
+     covers nothing yet. Fake dids can never be notched (no NSScreen seam),
+     so the later-match half is storage-only here. */
+  struct display_selection notched_sel = { DISPLAY_SELECTOR_NONE,
+                                           DISPLAY_SELECTOR_NONE };
+  display_selection_apply(&mgr, &notched_sel, DISPLAY_SELECTOR_NOTCHED, true);
+  expect(notched_sel.enabled_keywords == DISPLAY_SELECTOR_NOTCHED
+         && notched_sel.enabled == DISPLAY_SELECTOR_NONE,
+         "notched keyword stored with no notched bar");
+  expect(!display_selection_covers(&mgr, &notched_sel, DISPLAY_SELECTOR_NOTCHED),
+         "covers notched is false while no notched bar exists");
+  expect(!display_selection_matches(&notched_sel, &main_bar)
+         && !display_selection_matches(&notched_sel, &other_bar),
+         "stored notched matches nothing yet");
+
+  /* (h) Original covers repro: off display 2, then toggle by the keyword
+     that resolves to display 2 must turn that display on, not toggle
+     everything off. */
+  struct display_selection repro = { DISPLAY_SELECTOR_NONE,
+                                     DISPLAY_SELECTOR_NONE };
+  display_selection_apply(&mgr, &repro, 1u << 1, false);
+  expect(!display_selection_covers(&mgr, &repro, DISPLAY_SELECTOR_MAIN),
+         "repro: main not covered after scoped off");
+  display_selection_apply(&mgr, &repro, DISPLAY_SELECTOR_MAIN, true);
+  expect(display_selection_matches(&repro, &main_bar)
+         && !display_selection_matches(&repro, &other_bar),
+         "repro: toggle by main turns only main display on");
+
+  /* (i) Keyword+index serialize round-trip: keywords first, then indices;
+     parse + apply reproduces the enabled storage exactly. */
+  struct display_selection mixed = { 1u << 0,
+                                     DISPLAY_SELECTOR_NONE,
+                                     DISPLAY_SELECTOR_ALL,
+                                     DISPLAY_SELECTOR_NONE };
+  display_selection_format(&mixed, formatted, sizeof(formatted));
+  expect(strcmp(formatted, "all,1") == 0, "format all plus index 1");
+  error = false;
+  uint32_t mixed_parsed = parse(formatted, &error);
+  struct display_selection mixed_back = { DISPLAY_SELECTOR_NONE,
+                                          DISPLAY_SELECTOR_NONE };
+  display_selection_apply(&mgr, &mixed_back, mixed_parsed, true);
+  display_selection_format(&mixed_back, formatted, sizeof(formatted));
+  expect(!error && strcmp(formatted, "all,1") == 0
+         && mixed_back.enabled == mixed.enabled
+         && mixed_back.enabled_keywords == mixed.enabled_keywords,
+         "all,1 round-trips enabled storage");
+
+  struct display_selection notched_mixed = { 1u << 1,
+                                             DISPLAY_SELECTOR_NONE,
+                                             DISPLAY_SELECTOR_NOTCHED,
+                                             DISPLAY_SELECTOR_NONE };
+  display_selection_format(&notched_mixed, formatted, sizeof(formatted));
+  expect(strcmp(formatted, "notched,2") == 0, "format notched plus index 2");
+  error = false;
+  uint32_t notched_parsed = parse(formatted, &error);
+  struct display_selection notched_back = { DISPLAY_SELECTOR_NONE,
+                                            DISPLAY_SELECTOR_NONE };
+  display_selection_apply(&mgr, &notched_back, notched_parsed, true);
+  display_selection_format(&notched_back, formatted, sizeof(formatted));
+  expect(!error && strcmp(formatted, "notched,2") == 0
+         && notched_back.enabled == notched_mixed.enabled
+         && notched_back.enabled_keywords == notched_mixed.enabled_keywords,
+         "notched,2 round-trips enabled storage");
+
+  struct display_selection carve = { DISPLAY_SELECTOR_NONE,
+                                     1u << 2,
+                                     DISPLAY_SELECTOR_ALL,
+                                     DISPLAY_SELECTOR_NONE };
+  display_selection_format(&carve, formatted, sizeof(formatted));
+  expect(strcmp(formatted, "all,!3") == 0, "format all with disabled index");
+
+  /* Pure-all round-trip through "on": parse maps on -> ALL, apply stores
+     ALL keyword only, format prints on again. */
+  error = false;
+  uint32_t on_parsed = parse("on", &error);
+  struct display_selection on_back = { DISPLAY_SELECTOR_NONE,
+                                       DISPLAY_SELECTOR_NONE };
+  display_selection_apply(&mgr, &on_back, on_parsed, true);
+  display_selection_format(&on_back, formatted, sizeof(formatted));
+  expect(!error && strcmp(formatted, "on") == 0
+         && on_back.enabled == DISPLAY_SELECTOR_NONE
+         && on_back.enabled_keywords == DISPLAY_SELECTOR_ALL
+         && on_back.disabled == DISPLAY_SELECTOR_NONE
+         && on_back.disabled_keywords == DISPLAY_SELECTOR_NONE,
+         "on round-trips pure-all storage");
+
+  /* (j) Mixed-phantom opposite-clear: NOTCHED resolves to no live bar in
+     this fixture (fake dids are never notched), so keyword_resolved==0
+     (bar_manager.c:407). Enabling NOTCHED|index2 must clear the opposite
+     stored NOTCHED disabled-keyword via the phantom branch, even though
+     the index part resolves nonzero (full resolved == bit1). Overlap
+     clearing alone cannot fire here: no resolved bar matches NOTCHED. */
+  struct display_selection phantom = { DISPLAY_SELECTOR_NONE,
+                                       DISPLAY_SELECTOR_NONE };
+  display_selection_apply(&mgr, &phantom, DISPLAY_SELECTOR_NOTCHED, false);
+  expect(phantom.disabled_keywords == DISPLAY_SELECTOR_NOTCHED
+         && phantom.enabled_keywords == DISPLAY_SELECTOR_NONE,
+         "phantom setup stores notched keyword disabled");
+  display_selection_apply(&mgr, &phantom,
+                          DISPLAY_SELECTOR_NOTCHED | (1u << 1), true);
+  expect(phantom.disabled_keywords == DISPLAY_SELECTOR_NONE,
+         "phantom keyword clears opposite disabled keyword");
+  expect(phantom.enabled == (1u << 1)
+         && phantom.enabled_keywords == DISPLAY_SELECTOR_NOTCHED,
+         "phantom mixed enable stores index plus keyword");
+  expect(display_selection_matches(&phantom, &main_bar),
+         "phantom mixed selection matches main bar via index bit");
+
+  /* (j) Immaterial guard: MAIN resolves live (keyword_resolved != 0), so
+     the phantom branch must not fire and vacuum the other stored
+     keyword. Disabled NOTCHED survives an enabling MAIN|index2 write;
+     overlap clearing also cannot touch it (no bar matches NOTCHED). */
+  struct display_selection live = { DISPLAY_SELECTOR_NONE,
+                                    DISPLAY_SELECTOR_NONE };
+  display_selection_apply(&mgr, &live, DISPLAY_SELECTOR_NOTCHED, false);
+  display_selection_apply(&mgr, &live,
+                          DISPLAY_SELECTOR_MAIN | (1u << 1), true);
+  expect(live.disabled_keywords == DISPLAY_SELECTOR_NOTCHED,
+         "live keyword write does not clear other disabled keyword");
+  expect(live.enabled_keywords == DISPLAY_SELECTOR_MAIN
+         && live.enabled == (1u << 1),
+         "live mixed enable stores MAIN keyword plus index");
+
+  /* (k) Per-keyword phantom, orchestrator-confirmed semantics: target
+     bucket stores keywords unconditionally (bar_manager.c:441,451) and
+     display_phantom_keywords_clear (:415-424) clears phantom bits only
+     from the OPPOSITE bucket. MAIN resolves live (main_bar), NOTCHED is
+     phantom in this fixture (resolve==NONE, same style as (j)). */
+  struct display_selection per_keyword = { DISPLAY_SELECTOR_NONE,
+                                           DISPLAY_SELECTOR_NONE };
+  display_selection_apply(&mgr, &per_keyword, DISPLAY_SELECTOR_NOTCHED, false);
+  expect(per_keyword.disabled_keywords == DISPLAY_SELECTOR_NOTCHED,
+         "per-keyword: target bucket stores notched unconditionally");
+  expect(per_keyword.enabled_keywords == DISPLAY_SELECTOR_NONE,
+         "per-keyword: enabled bucket untouched by disable");
+
+  display_selection_apply(&mgr, &per_keyword,
+                          DISPLAY_SELECTOR_MAIN | DISPLAY_SELECTOR_NOTCHED,
+                          true);
+  expect(per_keyword.enabled_keywords
+         == (DISPLAY_SELECTOR_MAIN | DISPLAY_SELECTOR_NOTCHED),
+         "per-keyword: enabled bucket stores MAIN plus phantom NOTCHED");
+  expect(per_keyword.disabled_keywords == DISPLAY_SELECTOR_NONE,
+         "per-keyword: phantom NOTCHED cleared from opposite disabled bucket");
+  expect(display_selection_covers(&mgr, &per_keyword, DISPLAY_SELECTOR_MAIN),
+         "per-keyword: covers main display after mixed enable");
 
   if (failures) return 1;
   printf("selectors PASS\n");

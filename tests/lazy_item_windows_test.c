@@ -17,20 +17,7 @@
 
 extern int SLSMainConnectionID(void);
 
-int g_connection;
-CFTypeRef g_transaction;
-int g_space_management_mode;
-struct bar_manager g_bar_manager;
-struct mach_server g_mach_server;
-void *g_workspace_context;
-char g_name[256];
-char g_config_file[4096];
-char g_lock_file[MAXLEN];
-bool g_volume_events;
-bool g_brightness_events;
-int64_t g_disable_capture;
-pid_t g_pid;
-CGError (*SBSLSTransactionAddPostDecodeAction)(CFTypeRef, void (^)()) = NULL;
+#include "test_stubs.h"
 
 /* Drawn items: two per arrangement, plus one each for the two
    display-associated items and the two open-popup children. */
@@ -94,7 +81,7 @@ static struct bar_item* add_item(const char* name) {
   bar_item_init(item, &g_bar_manager.default_item);
   bar_item_set_name(item, string_copy((char*)name));
   item->drawing = true;
-  item->position = POSITION_LEFT;
+  item->position = SLOT_LEFT;
   g_bar_manager.bar_items = realloc(g_bar_manager.bar_items,
                                     sizeof(struct bar_item*)
                                     * (g_bar_manager.bar_item_count + 1));
@@ -132,8 +119,7 @@ int main(void) {
 
   memset(&g_bar_manager, 0, sizeof(g_bar_manager));
   g_bar_manager.sticky = false;
-  g_bar_manager.position = POSITION_TOP;
-  g_bar_manager.window_level = kCGBackstopMenuLevel;
+  g_bar_manager.position = BAR_SIDE_TOP;
   g_bar_manager.active_adid = 1;
   g_bar_manager.background.bounds.size.height = 25;
   g_bar_manager.background.padding_left = 4;
@@ -168,8 +154,8 @@ int main(void) {
   struct bar_item* closed_host = add_item("closed_host");
   struct bar_item* closed_a = add_item("closed_a");
   struct bar_item* closed_b = add_item("closed_b");
-  closed_a->position = POSITION_POPUP;
-  closed_b->position = POSITION_POPUP;
+  closed_a->position = SLOT_POPUP;
+  closed_b->position = SLOT_POPUP;
   popup_add_item(&closed_host->popup, closed_a);
   popup_add_item(&closed_host->popup, closed_b);
   closed_host->popup.drawing = false;
@@ -178,8 +164,8 @@ int main(void) {
   struct bar_item* open_host = add_item("open_host");
   struct bar_item* open_a = add_item("open_a");
   struct bar_item* open_b = add_item("open_b");
-  open_a->position = POSITION_POPUP;
-  open_b->position = POSITION_POPUP;
+  open_a->position = SLOT_POPUP;
+  open_b->position = SLOT_POPUP;
   popup_add_item(&open_host->popup, open_a);
   popup_add_item(&open_host->popup, open_b);
   open_host->popup.drawing = true;
