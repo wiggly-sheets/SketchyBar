@@ -28,7 +28,7 @@ LIBS = -framework Carbon \
        -framework DisplayServices \
        -framework MediaRemote
 
-_OBJ = alias.o background.o badge.o bar_item.o custom_events.o event.o graph.o hover.o \
+_OBJ = alias.o background.o badge.o bar_item.o bar_item_subdomain.o bar_mouse.o custom_events.o device_events.o display_layout.o event.o graph.o hover.o \
        image.o mouse.o shadow.o font.o text.o text_markup.o message.o bar.o color.o \
        window.o bar_manager.o display.o display_selection.o display_nsscreen.om group.o mach.o \
        popup.o animation.o workspace.om volume.o slider.o power.o wifi.om \

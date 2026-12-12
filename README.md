@@ -280,13 +280,15 @@ Option names live under the shape's own sub-domain, for example `shape.sep.width
 ### Display options
 
 `--display` goes before `--bar` and takes arrangement indices and the keywords
-`all`, `main` and `notched`, separated by commas. Prefix a term with `!` to
-exclude it. The selector applies to `topmost` and `show_in_fullscreen` for that
-command. An invalid selector applies to no display and prints an error.
+`all`, `main` and `notched`, separated by commas. The selector applies to
+`topmost` and `show_in_fullscreen` for that command. An invalid selector
+applies to no display and prints an error. Query output may print `!` disabled
+entries (for example `all,!notched`); those are serialize-only and are not
+accepted back as a selector.
 
 ```sh
 sketchybar --display "1,3" --bar topmost=window
-sketchybar --display "all,!notched" --bar show_in_fullscreen=on
+sketchybar --display "main,1" --bar show_in_fullscreen=on
 ```
 
 `popup.chin` raises a popup's content from its top edge, in points.

@@ -67,7 +67,7 @@ All notable changes to this fork are recorded here. The format follows
 - ANSI SGR colour markup: with `markup=true`, icon and label strings can carry `ESC[38;2;r;g;bm` runs, and text metrics ignore the escape bytes.
 - Shape primitives on an item: `shape.<name>.type` accepts `rect`, `round_rect`, `line` or `circle`, with `color`, `x`, `y`, `width`, `height`, `radius`, `repeat`, `gap`, `anchor` and `flow`. A flowing shape takes room in the item and pushes the label right; an overlay shape draws on top of the bar without affecting layout.
 - `popup.chin` raises the popup content from the popup top edge.
-- A `--display <selector>` argument before `--bar` scopes `topmost` and `show_in_fullscreen` to a set of displays. Selectors take arrangement indices and the keywords `all`, `main` and `notched`, and negate a term with `!`.
+- A `--display <selector>` argument before `--bar` scopes `topmost` and `show_in_fullscreen` to a set of displays. Selectors take arrangement indices and the keywords `all`, `main` and `notched`.
 - `--query bar` reports `topmost` as a selector and adds `topmost_level`.
 
 ### Changed

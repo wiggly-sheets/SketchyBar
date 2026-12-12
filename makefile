@@ -18,8 +18,8 @@ LIBS     = -framework Carbon \
 					 -framework DisplayServices \
 					 -framework MediaRemote
 
-CODESIGN_IDENTITY = -
-CODESIGN_ENTITLEMENTS = sketchybar.entitlements
+CODESIGN_IDENTITY ?= -
+CODESIGN_ENTITLEMENTS ?= sketchybar.entitlements
 
 ODIR     = bin
 SRC      = src
@@ -29,7 +29,7 @@ RELDIR   = release
 # stale ones. Mirrors tests/Makefile.
 HEADERS = $(wildcard $(SRC)/*.h) $(wildcard $(SRC)/*/*.h)
 
-_OBJ = alias.o background.o badge.o bar_item.o custom_events.o display_selection.o event.o graph.o hover.o shapes.o \
+_OBJ = alias.o background.o badge.o bar_item.o bar_item_subdomain.o bar_mouse.o custom_events.o device_events.o display_layout.o display_selection.o event.o graph.o hover.o shapes.o \
 			 image.o mouse.o shadow.o font.o text.o text_markup.o message.o bar.o color.o \
 			 window.o bar_manager.o display.o display_nsscreen.om group.o mach.o popup.o \
 			 animation.o workspace.om volume.o slider.o power.o wifi.om media.om \
@@ -89,8 +89,7 @@ build: clean universal
 leak: CFLAGS=-std=c99 -Wall -g
 leak: clean arm64
 leak:
-	/usr/libexec/PlistBuddy -c "Add :com.apple.security.get-task-allow bool true" bin/tmp.entitlements
-	codesign -s - --entitlements bin/tmp.entitlements -f ./bin/sketchybar
+	# The debug entitlements already carry get-task-allow, so no re-sign step.
 	leaks -atExit -- ./bin/sketchybar
 
 x86: CFLAGS+=-target x86_64-apple-macos10.13
@@ -125,10 +124,10 @@ release-artifacts: _require_version
 	rm -rf $(RELDIR)
 	mkdir $(RELDIR)
 	$(MAKE) clean
-	$(MAKE) x86 VERSION=$(VERSION)
+	$(MAKE) x86 VERSION=$(VERSION) CODESIGN_ENTITLEMENTS=
 	gzip -n -c $(ODIR)/sketchybar > $(RELDIR)/sketchybar-$(version_core)-x86_64-macos.gz
 	$(MAKE) clean
-	$(MAKE) arm64 VERSION=$(VERSION)
+	$(MAKE) arm64 VERSION=$(VERSION) CODESIGN_ENTITLEMENTS=
 	gzip -n -c $(ODIR)/sketchybar > $(RELDIR)/sketchybar-$(version_core)-arm64-macos.gz
 	cd $(RELDIR) && shasum -a 256 sketchybar-*macos.gz > checksums.txt
 	cd $(RELDIR) && shasum -a 256 -c checksums.txt
@@ -166,7 +165,7 @@ release: _require_version
 
 $(ODIR)/sketchybar: $(SRC)/sketchybar.c $(OBJ) | $(ODIR)
 	$(CC) $(CFLAGS) $(VERSION_DEFS) $^ -o $@ $(LIBS)
-	codesign -s "$(CODESIGN_IDENTITY)" --entitlements $(CODESIGN_ENTITLEMENTS) -f $@
+	codesign -s "$(CODESIGN_IDENTITY)" $(if $(CODESIGN_ENTITLEMENTS),--entitlements $(CODESIGN_ENTITLEMENTS),) -f $@
 
 $(ODIR)/%.o: $(SRC)/%.c $(HEADERS) | $(ODIR)
 	$(CC) -c -o $@ $< $(CFLAGS) $(VERSION_DEFS)
