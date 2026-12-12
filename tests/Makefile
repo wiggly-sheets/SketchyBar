@@ -15,25 +15,8 @@ ODIR ?= obj
 BIN ?= bin
 CFLAGS ?= -std=c99 -Wall -g -O0 -fvisibility=hidden -fno-common \
           -target $(shell uname -m)-apple-macos11 -I$(SRC)
-LIBS = -framework Carbon \
-       -framework ApplicationServices \
-       -framework AppKit \
-       -framework QuartzCore \
-       -framework CoreAudio \
-       -framework CoreWLAN \
-       -framework CoreVideo \
-       -framework IOKit \
-       -F/System/Library/PrivateFrameworks \
-       -framework SkyLight \
-       -framework DisplayServices \
-       -framework MediaRemote
+include ../common.mk
 
-_OBJ = alias.o background.o badge.o bar_item.o bar_item_subdomain.o bar_mouse.o custom_events.o device_events.o display_layout.o event.o graph.o hover.o \
-       image.o mouse.o shadow.o font.o text.o text_markup.o message.o bar.o color.o \
-       window.o bar_manager.o display.o display_selection.o display_nsscreen.om group.o mach.o \
-       popup.o animation.o workspace.om volume.o slider.o power.o wifi.om \
-       media.om hotload.o app_windows.o layer.om surface.o context.o \
-       menubar_agent.om ring.o shapes.o symbol.om source_pid.om tooltip.o
 OBJ = $(patsubst %, $(ODIR)/%, $(_OBJ))
 
 # Any header edit must rebuild every object, or the tests link stale ones.
