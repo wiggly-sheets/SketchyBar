@@ -14,7 +14,6 @@
 struct menubar_agent_item {
   char* owner;
   char* name;
-  pid_t pid;
 
   // Window id of the MenuBarAgent window that draws the item
   uint32_t wid;

@@ -94,9 +94,11 @@ static int client_send_message(int argc, char **argv) {
   char bs_name[256];
   snprintf(bs_name, 256, MACH_BS_NAME_FMT, g_name);
 
+  // Send only the initialized bytes: the buffer is written up to temp
+  // (args + NULs + final NUL), while message_length over-counts by argc.
   char* rsp = mach_send_message(mach_get_bs_port(bs_name),
                                 message,
-                                message_length,
+                                (uint32_t)(temp - message),
                                 true                     );
 
   free(message);

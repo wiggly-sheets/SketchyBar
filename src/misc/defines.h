@@ -95,7 +95,6 @@
 #define PROPERTY_COLOR_BLUE                    "blue"
 
 #define PROPERTY_FONT_FAMILY                   "family"
-#define PROPERTY_FONT_TYPOGRAPHICAL_WIDTH "font_typographical_width"
 #define PROPERTY_FONT_STYLE                    "style"
 #define PROPERTY_FONT_SIZE                     "size"
 #define PROPERTY_FONT_FEATURES                 "features"
@@ -210,6 +209,10 @@
 
 enum bar_side { BAR_SIDE_TOP = 't', BAR_SIDE_BOTTOM = 'b', BAR_SIDE_LEFT = 'l', BAR_SIDE_RIGHT = 'r' };
 enum item_slot { SLOT_LEFT = 'l', SLOT_CENTER = 'c', SLOT_CENTER_LEFT = 'q', SLOT_CENTER_RIGHT = 'e', SLOT_POPUP = 'p', SLOT_RIGHT = 'r' };
+
+// Graph sample count cap: width sizes the sample buffer (4 bytes each) and
+// is looped over when drawing, so an unbounded token could exhaust memory.
+#define GRAPH_WIDTH_MAX 4096
 
 #define TYPE_GRAPH  "graph"
 #define TYPE_RING  "ring"

@@ -13,19 +13,35 @@ void graph_init(struct graph* graph) {
   color_init(&graph->fill_color, 0xffcccccc);
 }
 
+// graph.h is not owned this round, so the signature stays void: width is
+// capped to GRAPH_WIDTH_MAX and a failed allocation leaves width 0, which
+// every accessor below treats as an empty graph (no memset of NULL, no
+// modulo by zero). y is left NULL on failure rather than freed: callers
+// either own nothing yet or still hold the source pointer (inherit).
 void graph_setup(struct graph* graph, uint32_t width) {
+  if (width > GRAPH_WIDTH_MAX) width = GRAPH_WIDTH_MAX;
+  if (width == 0) {
+    graph->width = 0;
+    return;
+  }
+  float* samples = malloc(sizeof(float) * width);
+  if (!samples) {
+    graph->width = 0;
+    graph->y = NULL;
+    return;
+  }
   graph->width = width;
-  graph->y = malloc(sizeof(float) * width);
+  graph->y = samples;
   memset(graph->y, 0, sizeof(float) * width);
 }
 
 float graph_get_y(struct graph* graph, uint32_t i) {
-  if (!graph->enabled) return 0.f;
+  if (!graph->enabled || graph->width == 0 || !graph->y) return 0.f;
   return graph->y[ (graph->cursor + i)%graph->width ];
 }
 
 void graph_push_back(struct graph* graph, float y) {
-  if (!graph->enabled) return;
+  if (!graph->enabled || graph->width == 0 || !graph->y) return;
   graph->y[graph->cursor] = y;
 
   ++graph->cursor;
@@ -116,9 +132,11 @@ void graph_serialize(struct graph* graph, char* indent, FILE* rsp) {
 }
 
 void graph_destroy(struct graph* graph) {
-  if (!graph->enabled) return;
+  // y is owned regardless of enabled (graph_setup allocates it even for a
+  // disabled graph), so free it before any early return.
   if (graph->y) free(graph->y);
   graph->y = NULL;
+  graph->width = 0;
 }
 
 bool graph_parse_sub_domain(struct graph* graph, FILE* rsp, struct token property, char* message) {

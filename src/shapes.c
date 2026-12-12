@@ -73,20 +73,35 @@ struct shape* shapes_get(struct shape_list* list, const char* name) {
   return shape;
 }
 
+// A negative width means "the item's content width"; resolve it in one
+// place so bounds, flow contribution and draw stride never disagree.
+static inline uint32_t shape_resolved_width(const struct shape* shape,
+                                            uint32_t content_width) {
+  return shape->width < 0 ? content_width : (uint32_t)shape->width;
+}
+
+// Flow shapes advance one layout cursor by this contribution; length
+// measurement and placement must use the same value, with the width already
+// resolved through shape_resolved_width. Signed fields mixed with unsigned
+// ones wrap in uint32, so the sum is int64 and clamped at 0.
+static inline int64_t shape_flow_contribution(const struct shape* shape,
+                                              uint32_t width) {
+  int64_t contribution = (int64_t)shape->x
+                         + (int64_t)shape->repeat * width
+                         + (shape->repeat > 1
+                            ? (int64_t)(shape->repeat - 1) * shape->gap
+                            : 0);
+  return contribution < 0 ? 0 : contribution;
+}
+
 uint32_t shapes_get_length(struct shape_list* list) {
   int64_t length = 0;
   for (uint32_t i = 0; i < list->count; i++) {
     struct shape* shape = list->shapes[i];
     if (!shape->drawing || !shape->flow) continue;
-    // Signed fields mixed with unsigned ones wrap in uint32; accumulate
-    // in int64 and clamp each contribution at 0 instead.
-    int64_t contribution = (int64_t)shape->x
-                           + (int64_t)shape->repeat * shape->width
-                           + (shape->repeat > 1
-                              ? (int64_t)(shape->repeat - 1) * shape->gap
-                              : 0);
-    if (contribution < 0) contribution = 0;
-    length += contribution;
+    // No content width here (this feeds content length): a negative width
+    // resolves to 0; layout resolves it to the real content width.
+    length += shape_flow_contribution(shape, shape_resolved_width(shape, 0));
   }
   if (length < 0) length = 0;
   return length > UINT32_MAX ? UINT32_MAX : (uint32_t)length;
@@ -108,22 +123,13 @@ void shapes_calculate_bounds(struct shape_list* list,
     struct shape* shape = list->shapes[i];
     if (!shape->drawing) continue;
 
-    uint32_t width = shape->width < 0 ? content_width : (uint32_t)shape->width;
+    uint32_t width = shape_resolved_width(shape, content_width);
     uint32_t height = shape->height < 0 ? canvas_height : (uint32_t)shape->height;
 
     int64_t x;
     if (shape->flow) {
       x = flow_cursor + shape->x;
-      // Same clamp rule as shapes_get_length: a negative contribution
-      // advances the cursor by 0, so placement always matches measured
-      // length.
-      int64_t contribution = (int64_t)shape->x
-                             + (int64_t)shape->repeat * shape->width
-                             + (shape->repeat > 1
-                                ? (int64_t)(shape->repeat - 1) * shape->gap
-                                : 0);
-      if (contribution < 0) contribution = 0;
-      flow_cursor += contribution;
+      flow_cursor += shape_flow_contribution(shape, width);
     } else {
       x = content_x;
       if (shape->anchor == 'i') x = icon_end_x;
@@ -150,9 +156,9 @@ void shapes_draw(struct shape_list* list, CGContextRef context) {
                              shape->color.b,
                              shape->color.a  );
 
-    // int64 stride, clamped: width is signed and gap unsigned, so the
-    // uint32 sum wrapped for negative widths.
-    int64_t stride = (int64_t)shape->width + shape->gap;
+    // int64 stride from the resolved bounds width, so it matches the flow
+    // contribution and drawn width; clamped at 0.
+    int64_t stride = (int64_t)shape->bounds.size.width + shape->gap;
     if (stride < 0) stride = 0;
     for (uint32_t r = 0; r < shape->repeat; r++) {
       CGRect bounds = shape->bounds;
@@ -188,6 +194,9 @@ void shapes_serialize(struct shape_list* list, char* indent, FILE* rsp) {
                      : shape->type == SHAPE_LINE       ? "line"
                                                        : "rect";
     if (i > 0) fprintf(rsp, ",\n");
+    // Names come from CLI tokens, so escape them like every other
+    // serializer does or a quote/backslash breaks the JSON.
+    char* escaped_name = escape_string(shape->name);
     fprintf(rsp, "%s{\n"
                  "%s%s\"name\": \"%s\",\n"
                  "%s%s\"type\": \"%s\",\n"
@@ -203,7 +212,7 @@ void shapes_serialize(struct shape_list* list, char* indent, FILE* rsp) {
                  "%s%s\"gap\": %u,\n"
                  "%s%s\"anchor\": \"%c\"",
                  indent,
-                 indent, indent, shape->name ? shape->name : "",
+                 indent, indent, escaped_name ? escaped_name : "",
                  indent, indent, type,
                  indent, indent, format_bool(shape->drawing),
                  indent, indent, format_bool(shape->flow),
@@ -216,6 +225,7 @@ void shapes_serialize(struct shape_list* list, char* indent, FILE* rsp) {
                  indent, indent, shape->repeat,
                  indent, indent, shape->gap,
                  indent, indent, shape->anchor             );
+    free(escaped_name);
     fprintf(rsp, "\n%s}", indent);
   }
 }
@@ -272,7 +282,14 @@ bool shapes_parse_sub_domain(struct shape_list* list,
     return true;
   } else if (token_equals(property, PROPERTY_WIDTH)) {
     struct token token = get_token(&message);
-    shape->width = token_to_int(token);
+    int width = token_to_int(token);
+    // A negative width means "content width", which is unknowable while
+    // measuring flow length; flow shapes must have a concrete width.
+    if (shape->flow && width < 0) {
+      respond(rsp, "[!] Shapes: Invalid width '%s' for flow shape\n", token.text);
+      return false;
+    }
+    shape->width = width;
     return true;
   } else if (token_equals(property, PROPERTY_HEIGHT)) {
     struct token token = get_token(&message);
@@ -313,11 +330,28 @@ bool shapes_parse_sub_domain(struct shape_list* list,
     return true;
   } else if (token_equals(property, SHAPE_ANCHOR)) {
     struct token token = get_token(&message);
+    // Only l/i/e are meaningful and the serializer prints the anchor
+    // unescaped; anything else already fell back to content-left in
+    // layout, so reject it instead of storing an arbitrary char.
+    if (token.length == 0
+        || (token.text[0] != 'l'
+            && token.text[0] != 'i'
+            && token.text[0] != 'e')) {
+      respond(rsp, "[!] Shapes: Invalid anchor '%s'\n", token.text);
+      return false;
+    }
     shape->anchor = token.text[0];
     return true;
   } else if (token_equals(property, PROPERTY_FLOW)) {
     struct token token = get_token(&message);
-    shape->flow = evaluate_boolean_state(token, shape->flow);
+    bool flow = evaluate_boolean_state(token, shape->flow);
+    if (flow && shape->width < 0) {
+      respond(rsp,
+              "[!] Shapes: Invalid flow '%s': width must be non-negative\n",
+              token.text);
+      return false;
+    }
+    shape->flow = flow;
     return true;
   } else if (token_equals(property, PROPERTY_DRAWING)) {
     struct token token = get_token(&message);

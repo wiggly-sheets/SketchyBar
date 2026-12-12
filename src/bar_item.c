@@ -104,9 +104,11 @@ bool bar_item_is_shown(struct bar_item* bar_item) {
 }
 
 // adid is the 1-based arrangement index (callers pass bar->adid; the
-// display-selector convention caps arrangement indices at 29), so the
-// adid - 1 shift stays in range for every real bar. Guard anyway: adid 0
-// would underflow the shift and adid > 31 would shift a uint32_t by >= 31.
+// display-selector convention caps arrangement indices at 29). adid 32
+// would map to bit 31, which is defined here, but other code masks with
+// 1 << adid directly (bar.c, bar_manager.c) and that is UB at 32; so 32
+// stays rejected until those files are fixed. adid 0 would underflow the
+// shift.
 void bar_item_append_associated_bar(struct bar_item* bar_item, uint32_t adid) {
   if (adid < 1 || adid > 31) return;
   bar_item->associated_bar |= (1u << (adid - 1));
@@ -382,6 +384,8 @@ static void bar_item_set_click_script(struct bar_item* bar_item, char* script) {
 
 static bool bar_item_set_tooltip(struct bar_item* bar_item, char* tooltip) {
   if (!tooltip) return false;
+  // Same pointer: freeing it below (equal-content path) would dangle.
+  if (tooltip == bar_item->tooltip) return false;
 
   if (bar_item->tooltip && strcmp(bar_item->tooltip, tooltip) == 0) {
     free(tooltip);
@@ -438,7 +442,10 @@ bool bar_item_set_name(struct bar_item* bar_item, char* name) {
     return true;
   }
 
-  if (strlen(name) == 0) return false;
+  if (strlen(name) == 0) {
+    if (name != bar_item->name) free(name);
+    return false;
+  }
 
   if (name != bar_item->name && bar_item->name) free(bar_item->name);
   bar_item->name = name;
@@ -715,7 +722,7 @@ uint32_t bar_item_calculate_bounds_with_override(struct bar_item* bar_item, CGFl
   // An override >= 0 acts as has_const_width with this width for this call
   // only; the item's own fields are never modified.
   uint32_t bar_item_length = custom_width_override >= 0
-                             ? (uint32_t)custom_width_override
+                             ? (uint32_t)clamp(custom_width_override, (CGFloat)0, (CGFloat)UINT32_MAX)
                              : bar_item_get_length(bar_item, false);
   uint32_t bar_item_content_length = bar_item_get_content_length(bar_item);
   if (bar_item_length > bar_item_content_length) {
@@ -981,7 +988,9 @@ void bar_item_inherit_from_item(struct bar_item* bar_item, struct bar_item* ance
   // run first; on a fresh (zeroed/initialized) item these are no-ops.
   text_destroy(&bar_item->icon);
   text_destroy(&bar_item->label);
-  text_destroy(&bar_item->slider.knob);
+  // slider_destroy also releases slider background/foreground (and their
+  // owned images), which background_copy would otherwise overwrite.
+  slider_destroy(&bar_item->slider);
   ring_destroy(&bar_item->ring);
   // graph_destroy skips disabled graphs, but graph_setup overwrites y
   // unconditionally: free it directly so a prior allocation cannot leak.
@@ -999,6 +1008,13 @@ void bar_item_inherit_from_item(struct bar_item* bar_item, struct bar_item* ance
   if (bar_item->windows) free(bar_item->windows);
   bar_item->windows = NULL;
   bar_item->num_windows = 0;
+  // Same ownership guard as bar_item_destroy: a previous inherit may have
+  // given this item its own group; memcpy + clear_pointers would leak it.
+  if (bar_item->group && bar_item->type == BAR_COMPONENT_GROUP)
+    group_destroy(bar_item->group);
+  else if (bar_item->group)
+    group_remove_member(bar_item->group, bar_item);
+  bar_item->group = NULL;
   
   char* name = bar_item->name;
   char* script = bar_item->script;
@@ -1042,8 +1058,11 @@ void bar_item_inherit_from_item(struct bar_item* bar_item, struct bar_item* ance
     bar_item->alias.name = string_copy(ancestor->alias.name);
   if (ancestor->alias.owner)
     bar_item->alias.owner = string_copy(ancestor->alias.owner);
+  // image_copy owns the image_ref copy; image_copy_state adds path and
+  // symbol_name (and data_ref) that the bare reference loses.
   image_copy(&bar_item->alias.image,
              ancestor->alias.image.image_ref);
+  image_copy_state(&bar_item->alias.image, &ancestor->alias.image);
 
   // background_copy reassigns every scalar field, drops the shared
   // clips/image pointers memcpy left behind, and owns a fresh image copy.
@@ -1315,158 +1334,33 @@ static bool bar_item_token_to_bit(const char* text, uint32_t* bit) {
   return true;
 }
 
-struct bar_item_subdomain_context {
-  struct bar_item* bar_item;
-  bool needs_refresh;
-};
-
-static struct token bar_item_subdomain_token(const char* property) {
-  return (struct token){ (char*)property, strlen(property) };
-}
-
-static bool bar_item_subdomain_icon(FILE* rsp, const char* property, char* message, void* context) {
-  struct bar_item_subdomain_context* subdomain_context = context;
-  subdomain_context->needs_refresh = text_parse_sub_domain(&subdomain_context->bar_item->icon,
-                                                           rsp,
-                                                           bar_item_subdomain_token(property),
-                                                           message);
-  return true;
-}
-
-static bool bar_item_subdomain_label(FILE* rsp, const char* property, char* message, void* context) {
-  struct bar_item_subdomain_context* subdomain_context = context;
-  subdomain_context->needs_refresh = text_parse_sub_domain(&subdomain_context->bar_item->label,
-                                                           rsp,
-                                                           bar_item_subdomain_token(property),
-                                                           message);
-  return true;
-}
-
-static bool bar_item_subdomain_background(FILE* rsp, const char* property, char* message, void* context) {
-  struct bar_item_subdomain_context* subdomain_context = context;
-  subdomain_context->needs_refresh = background_parse_sub_domain(&subdomain_context->bar_item->background,
-                                                                 rsp,
-                                                                 bar_item_subdomain_token(property),
-                                                                 message);
-  return true;
-}
-
-static bool bar_item_subdomain_popup(FILE* rsp, const char* property, char* message, void* context) {
-  struct bar_item_subdomain_context* subdomain_context = context;
-  subdomain_context->needs_refresh = popup_parse_sub_domain(&subdomain_context->bar_item->popup,
-                                                            rsp,
-                                                            bar_item_subdomain_token(property),
-                                                            message);
-  return true;
-}
-
-static bool bar_item_subdomain_shape(FILE* rsp, const char* property, char* message, void* context) {
-  struct bar_item_subdomain_context* subdomain_context = context;
-  subdomain_context->needs_refresh = shapes_parse_sub_domain(&subdomain_context->bar_item->shapes,
-                                                             rsp,
-                                                             bar_item_subdomain_token(property),
-                                                             message);
-  return true;
-}
-
-static bool bar_item_subdomain_graph(FILE* rsp, const char* property, char* message, void* context) {
-  struct bar_item_subdomain_context* subdomain_context = context;
-  struct bar_item* bar_item = subdomain_context->bar_item;
-  if (bar_item->has_graph || bar_item == &g_bar_manager.default_item) {
-    subdomain_context->needs_refresh = graph_parse_sub_domain(&bar_item->graph,
-                                                              rsp,
-                                                              bar_item_subdomain_token(property),
-                                                              message);
-  } else {
-    respond(rsp, "[!] Item (%s): Trying to set a graph property on a non-graph item\n", bar_item->name);
-  }
-  return true;
-}
-
-static bool bar_item_subdomain_alias(FILE* rsp, const char* property, char* message, void* context) {
-  struct bar_item_subdomain_context* subdomain_context = context;
-  struct bar_item* bar_item = subdomain_context->bar_item;
-  if (bar_item->has_alias || bar_item == &g_bar_manager.default_item) {
-    subdomain_context->needs_refresh = alias_parse_sub_domain(&bar_item->alias,
-                                                              rsp,
-                                                              bar_item_subdomain_token(property),
-                                                              message);
-  } else {
-    respond(rsp, "[!] Item (%s): Trying to set an alias property on a non-alias item\n", bar_item->name);
-  }
-  return true;
-}
-
-static bool bar_item_subdomain_slider(FILE* rsp, const char* property, char* message, void* context) {
-  struct bar_item_subdomain_context* subdomain_context = context;
-  struct bar_item* bar_item = subdomain_context->bar_item;
-  if (bar_item->has_slider || bar_item == &g_bar_manager.default_item) {
-    subdomain_context->needs_refresh = slider_parse_sub_domain(&bar_item->slider,
-                                                               rsp,
-                                                               bar_item_subdomain_token(property),
-                                                               message);
-  } else {
-    respond(rsp, "[!] Item (%s): Trying to set a slider property on a non-slider item\n", bar_item->name);
-  }
-  return true;
-}
-
-static bool bar_item_subdomain_ring(FILE* rsp, const char* property, char* message, void* context) {
-  struct bar_item_subdomain_context* subdomain_context = context;
-  struct bar_item* bar_item = subdomain_context->bar_item;
-  if (bar_item->has_ring || bar_item == &g_bar_manager.default_item) {
-    subdomain_context->needs_refresh = ring_parse_sub_domain(&bar_item->ring,
-                                                             rsp,
-                                                             bar_item_subdomain_token(property),
-                                                             message);
-  } else {
-    respond(rsp, "[!] Item (%s): Trying to set a ring property on a non-ring item\n", bar_item->name);
-  }
-  return true;
-}
-
 void bar_item_parse_set_message(struct bar_item* bar_item, char* message, FILE* rsp) {
   bool needs_refresh = false;
   struct token property = get_token(&message);
 
-  // Split at the first '.' without mutating the property token: dispatch
-  // passes the remainder to the matching subdomain handler. A trailing dot
-  // with an empty remainder falls through to the plain-property chain below,
-  // exactly as the old key/value split treated it.
-  char* dot = memchr(property.text, '.', property.length);
-  if (dot && dot != property.text + property.length - 1) {
-    struct bar_item_subdomain_context subdomain_context = { bar_item, false };
-    const struct subdomain_entry subdomain_table[] = {
-      { SUB_DOMAIN_ICON,       bar_item_subdomain_icon,       &subdomain_context },
-      { SUB_DOMAIN_LABEL,      bar_item_subdomain_label,      &subdomain_context },
-      { SUB_DOMAIN_BACKGROUND, bar_item_subdomain_background, &subdomain_context },
-      { SUB_DOMAIN_POPUP,      bar_item_subdomain_popup,      &subdomain_context },
-      { SUB_DOMAIN_SHAPE,      bar_item_subdomain_shape,      &subdomain_context },
-      { SUB_DOMAIN_GRAPH,      bar_item_subdomain_graph,      &subdomain_context },
-      { SUB_DOMAIN_ALIAS,      bar_item_subdomain_alias,      &subdomain_context },
-      { SUB_DOMAIN_SLIDER,     bar_item_subdomain_slider,     &subdomain_context },
-      { SUB_DOMAIN_RING,       bar_item_subdomain_ring,       &subdomain_context },
-    };
-    if (dispatch_subdomain(rsp,
-                           property.text,
-                           message,
-                           subdomain_table,
-                           array_count(subdomain_table))) {
-      needs_refresh = subdomain_context.needs_refresh;
-    } else {
-      respond(rsp,
-              "[!] Item (%s): Invalid subdomain '%.*s'\n",
-              bar_item->name,
-              (int)(dot - property.text),
-              property.text);
-    }
+  // Dotted properties dispatch to the subdomain handlers in
+  // bar_item_subdomain.c; a trailing dot or no dot falls through to the
+  // plain-property chain below, exactly as the old key/value split did.
+  if (bar_item_parse_sub_domain(bar_item, rsp, property, message,
+                               &needs_refresh)) {
   }
   else if (token_equals(property, PROPERTY_ICON)) {
-    struct token dummy = { PROPERTY_STRING, strlen(PROPERTY_STRING)};
-    needs_refresh = text_parse_sub_domain(&bar_item->icon,
-                                          rsp,
-                                          dummy,
-                                          message         );
+    if (message && strncmp(message, "sf.", 3) == 0) {
+      // Documented shorthand (README Icons): icon=sf.<name> is the icon's
+      // background image symbol, not literal text -- the same load that
+      // background.image=sf.<name> performs. image_load takes ownership of
+      // the path string.
+      struct token symbol = get_token(&message);
+      needs_refresh = image_load(&bar_item->icon.background.image,
+                                 token_to_string(symbol),
+                                 rsp);
+    } else {
+      struct token dummy = { PROPERTY_STRING, strlen(PROPERTY_STRING)};
+      needs_refresh = text_parse_sub_domain(&bar_item->icon,
+                                            rsp,
+                                            dummy,
+                                            message         );
+    }
 
   } else if (token_equals(property, PROPERTY_LABEL)) {
     struct token dummy = { PROPERTY_STRING, strlen(PROPERTY_STRING)};

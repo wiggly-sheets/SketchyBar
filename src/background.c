@@ -152,7 +152,9 @@ bool background_set_padding_right(struct background* background, uint32_t pad) {
 
 bool background_clip_needs_update(struct background* background, struct bar* bar) {
   if (background->clip == 0.f || !background->enabled) return false;
-  struct background* clip = background_get_clip(background, bar->adid);
+  // adid < 1 is rejected once here (background_get_clip returns NULL).
+  struct background_clip* clip = background_get_clip(background, bar->adid);
+  if (!clip) return false;
   if (!CGRectEqualToRect(background->bounds, clip->bounds)) return true;
   if (background->corner_radius != clip->corner_radius) return true;
   if (background->x_offset != clip->x_offset) return true;
@@ -160,27 +162,28 @@ bool background_clip_needs_update(struct background* background, struct bar* bar
   return false;
 }
 
-static void background_update_clip(struct background* background, struct background* clip) {
-  memcpy(clip, background, sizeof(struct background));
-  background_clear_pointers(clip);
+static void background_update_clip(struct background* background, struct background_clip* clip) {
+  clip->bounds = background->bounds;
+  clip->corner_radius = background->corner_radius;
+  clip->x_offset = background->x_offset;
+  clip->y_offset = background->y_offset;
 }
 
-struct background* background_get_clip(struct background* background, uint32_t adid) {
+struct background_clip* background_get_clip(struct background* background, uint32_t adid) {
   if (adid < 1) return NULL;
   if (background->num_clips < adid) {
-    background->clips = (struct background**) realloc(background->clips,
-                                                sizeof(struct background*)*adid);
+    background->clips = (struct background_clip**) realloc(background->clips,
+                                                sizeof(struct background_clip*)*adid);
     memset(background->clips + background->num_clips,
            0,
-           sizeof(struct background*) * (adid - background->num_clips));
+           sizeof(struct background_clip*) * (adid - background->num_clips));
 
     background->num_clips = adid;
   }
 
   if (!background->clips[adid - 1]) {
-    struct background* clip = malloc(sizeof(struct background));
+    struct background_clip* clip = malloc(sizeof(struct background_clip));
     background->clips[adid - 1] = clip;
-    background_init(clip);
     background_update_clip(background, clip);
     clip->bounds.origin = g_nirvana;
   }
@@ -209,7 +212,8 @@ void background_clear_clip_for_bar(struct background* background, struct bar* ba
 void background_clip_bar(struct background* background, CGFloat offset_x, CGFloat offset_y, struct bar* bar) {
   if (!background_clips_bar(background)) return;
 
-  struct background* clip = background_get_clip(background, bar->adid);
+  struct background_clip* clip = background_get_clip(background, bar->adid);
+  if (!clip) return;
   background_update_clip(background, clip);
 
   CGRect background_bounds = background->bounds;
@@ -373,7 +377,12 @@ void background_clear_pointers(struct background* background) {
 void background_copy(struct background* background, struct background* source) {
   *background = *source;
   background_clear_pointers(background);
+  // image_copy owns a fresh image_ref; image_copy_state then carries the
+  // state a bare CGImageRef cannot (path, symbol_name) and recomputes
+  // data_ref from that new image_ref. After clear_pointers the dest
+  // pointers are NULL, so its frees are no-ops, and source is only read.
   image_copy(&background->image, source->image.image_ref);
+  image_copy_state(&background->image, &source->image);
 }
 
 void background_destroy(struct background* background) {
@@ -410,7 +419,7 @@ void background_serialize(struct background* background, char* indent, FILE* rsp
                indent, background->color.hex,
                indent, background->border_color.hex,
                indent, background->border_width,
-               indent, background->overrides_height ? (int)(background->configured_height ? background->configured_height : background->bounds.size.height) : 0,
+               indent, background->overrides_height ? (unsigned)(background->configured_height ? background->configured_height : background->bounds.size.height) : 0u,
                indent, background->corner_radius,
                indent, background->padding_left,
                indent, background->padding_right,

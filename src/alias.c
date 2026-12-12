@@ -1,15 +1,12 @@
 #include "alias.h"
 #include "menubar_agent.h"
 #include "misc/helpers.h"
-#include "source_pid.h"
 #include <CoreFoundation/CFBase.h>
 #include <CoreFoundation/CoreFoundation.h>
 
 struct menu_item {
   char* owner;
   char* name;
-  // Owner pid reported by MenuBarAgent, 0 when it is not known
-  pid_t pid;
 
   float x_pos;
   uint32_t wid;
@@ -85,7 +82,6 @@ static struct menu_item_list get_menubar_agent_item_list() {
     struct menu_item* menu_item = menu_item_list.menu_items + i;
     menu_item->owner = items[i].owner;
     menu_item->name = items[i].name;
-    menu_item->pid = items[i].pid;
     menu_item->x_pos = items[i].frame.origin.x;
     menu_item->wid = items[i].wid;
     menu_item->layer = 0;
@@ -154,7 +150,8 @@ struct menu_item_list get_menu_item_list() {
       continue;
     }
 
-    uint64_t wid;
+    // Initialised: a 32-bit CFNumber only writes the low 4 bytes
+    uint64_t wid = 0;
     CFNumberGetValue(window_id_ref,
                      CFNumberGetType(window_id_ref),
                      &wid                           );
@@ -242,7 +239,6 @@ void alias_init(struct alias* alias) {
   color_init(&alias->color, 0xffff0000);
   alias->update_frequency = 1;
   alias->counter = 0;
-  alias->pid = 0;
   alias->menubar_agent = false;
   alias->crop = CGRectNull;
   alias->item_frame = CGRectNull;
@@ -276,18 +272,12 @@ static void alias_find_window(struct alias* alias) {
     alias->window.frame.size = item->bounds.size;
     alias->window.origin = item->bounds.origin;
 
-    // MenuBarAgent items carry the owner pid already, so the accessibility
-    // scan only runs when it is not known.
-    pid_t source_pid = item->pid;
-    if (source_pid == 0) source_pid = source_pid_for_window(item->bounds);
-    if (source_pid > 0) {
-      alias->pid = source_pid;
-    }
-
     menu_item_list_clear(&menu_item_list);
     return;
   }
   alias->window.id = 0;
+  alias->crop = CGRectNull;
+  alias->item_frame = CGRectNull;
   menu_item_list_clear(&menu_item_list);
 }
 
@@ -328,6 +318,40 @@ static CGImageRef alias_crop_image(CGImageRef image_ref, CGRect window_frame, CG
   return result;
 }
 
+// Captured MenuBarAgent window, shared by every item it draws. The
+// accessibility item list is cached for the same short window in
+// menubar_agent.m, so one capture is reused for that cycle and cropped per
+// alias. Main-thread only, like the rest of the alias update path; the cache
+// lives for the process, like the other static caches in this codebase.
+#define ALIAS_CAPTURE_CACHE_NS (250ULL * 1000ULL * 1000ULL)
+static CGImageRef g_capture_image = NULL;
+static uint32_t g_capture_wid = 0;
+static CGSize g_capture_size = {0};
+static uint64_t g_capture_time = 0;
+
+// Returns a captured window image the caller owns, exactly like
+// window_capture, and sets window->frame.size to the window size in both
+// cases (window_capture reads it from the window server).
+static CGImageRef alias_capture_window(struct window* window, bool* disabled) {
+  uint64_t now = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW_APPROX);
+  if (g_capture_image && g_capture_wid == window->id
+      && now - g_capture_time <= ALIAS_CAPTURE_CACHE_NS) {
+    *disabled = false;
+    window->frame.size = g_capture_size;
+    return CGImageRetain(g_capture_image);
+  }
+
+  CGImageRef image_ref = window_capture(window, disabled);
+  if (!image_ref) return NULL;
+
+  if (g_capture_image) CGImageRelease(g_capture_image);
+  g_capture_image = CGImageRetain(image_ref);
+  g_capture_wid = window->id;
+  g_capture_size = window->frame.size;
+  g_capture_time = now;
+  return image_ref;
+}
+
 static bool alias_update_image(struct alias* alias, bool forced) {
   // Items drawn by MenuBarAgent move whenever an item next to them changes
   // its size, so their position is looked up on every update.
@@ -340,7 +364,11 @@ static bool alias_update_image(struct alias* alias, bool forced) {
   }
 
   bool disabled = false;
-  CGImageRef image_ref = window_capture(&alias->window, &disabled);
+  // MenuBarAgent items share one window per display, so its capture is
+  // cached; every other item has its own window and is captured directly.
+  CGImageRef image_ref = alias->menubar_agent
+                       ? alias_capture_window(&alias->window, &disabled)
+                       : window_capture(&alias->window, &disabled);
 
   if (!image_ref) {
     if (!disabled) {

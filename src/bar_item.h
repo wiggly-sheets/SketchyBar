@@ -159,4 +159,5 @@ bool bar_item_clips_bar(struct bar_item* bar_item, struct bar* bar);
 void bar_item_change_space(struct bar_item* bar_item, uint64_t dsid, uint32_t adid);
 
 void bar_item_parse_set_message(struct bar_item* bar_item, char* message, FILE* rsp);
+bool bar_item_parse_sub_domain(struct bar_item* bar_item, FILE* rsp, struct token property, char* message, bool* needs_refresh);
 void bar_item_parse_subscribe_message(struct bar_item* bar_item, char* message, FILE* rsp);

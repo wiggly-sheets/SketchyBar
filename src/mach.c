@@ -135,10 +135,27 @@ char* mach_send_message(mach_port_t port, char* message, uint32_t len, bool awai
 
 void mach_message_callback(CFMachPortRef port, void* message, CFIndex size, void* context) {
   struct mach_server* mach_server = context;
-  struct mach_buffer buffer;
-  buffer.message = *(struct mach_message*)message;
+  mach_msg_header_t* header = message;
+  struct mach_message* received = message;
+
+  // The handler reads descriptor.size/address and treats the payload as an
+  // OOL string; anything else (inline message, port or other descriptor)
+  // would make it read unrelated header fields. Accept exactly one OOL
+  // descriptor and drop everything else. The descriptor count only exists
+  // on a complex message, so it is read after the complex-bit check.
+  if (!MACH_MSGH_BITS_IS_COMPLEX(header->msgh_bits)
+      || received->msgh_descriptor_count != 1
+      || received->descriptor.type != MACH_MSG_OOL_DESCRIPTOR) {
+    mach_msg_destroy(header);
+    return;
+  }
+
+  struct mach_buffer buffer = { 0 };
+  buffer.message = *received;
   mach_server->handler(&buffer);
-  mach_msg_destroy(&buffer.message.header);
+  // Destroy the ORIGINAL received message, not the truncated copy: the copy
+  // only holds struct mach_message and would leak/free wrongly.
+  mach_msg_destroy(header);
 }
 
 #pragma clang diagnostic push

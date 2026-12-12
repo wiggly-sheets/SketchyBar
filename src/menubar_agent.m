@@ -53,7 +53,8 @@ bool menubar_agent_trusted(bool prompt) {
 }
 
 static CFTypeRef ax_copy_attribute(AXUIElementRef element, CFStringRef attribute) {
-  if (element) AXUIElementSetMessagingTimeout(element, MENUBAR_AGENT_MESSAGING_TIMEOUT);
+  if (!element) return NULL;
+  AXUIElementSetMessagingTimeout(element, MENUBAR_AGENT_MESSAGING_TIMEOUT);
   CFTypeRef value = NULL;
   if (AXUIElementCopyAttributeValue(element, attribute, &value)
       != kAXErrorSuccess) {
@@ -273,9 +274,6 @@ static uint32_t menubar_agent_read_items(struct menubar_agent_item** out,
     struct menubar_agent_item* item = items + count++;
     item->owner = owner_name;
     item->name = identifier;
-    // Agent-owned items (system items, GetPid error, depth break) stay
-    // unresolved: 0 makes alias.c fall back to source_pid_for_window.
-    item->pid = owner != agent_pid ? owner : 0;
     item->wid = wid;
     item->frame = frame;
     item->crop = (CGRect){{ frame.origin.x - window_frame.origin.x,

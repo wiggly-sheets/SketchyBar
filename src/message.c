@@ -44,6 +44,8 @@ static struct bar_item** get_bar_items_for_regex(struct token reg, FILE* rsp, ui
       char buf[1024];
       regerror(reti, &regex, buf, sizeof(buf));
       respond(rsp, "[!] Regex: Regex match failed '%s'\n", buf);
+      regfree(&regex);
+      free(bar_items);
       return NULL;
     }
   }
@@ -166,12 +168,49 @@ static void handle_domain_clone(FILE* rsp, struct token domain, char* message) {
   }
   struct bar_item* bar_item = bar_manager_create_item(&g_bar_manager);
   bar_item_inherit_from_item(bar_item, parent_item);
-  bar_item_set_name(bar_item, token_to_string(name));
+  if (!bar_item_set_name(bar_item, token_to_string(name))) {
+    respond(rsp, "[!] Clone: Illegal name '%s'\n", name.text);
+    bar_manager_remove_item(&g_bar_manager, bar_item);
+    return;
+  }
   if (token_equals(modifier, ARGUMENT_COMMON_VAL_BEFORE))
     bar_manager_move_item(&g_bar_manager, bar_item, parent_item, true);
   else if (token_equals(modifier, ARGUMENT_COMMON_VAL_AFTER))
     bar_manager_move_item(&g_bar_manager, bar_item, parent_item, false);
   bar_item_needs_update(bar_item);
+}
+
+// Parses the required positive setup size for a graph/slider/ring add.
+// max_size 0 disables the upper bound. On failure responds and returns
+// false; the caller then removes the item.
+static bool bar_item_parse_setup_size(FILE* rsp,
+                                      char** message,
+                                      const char* item_name,
+                                      const char* component,
+                                      const char* unit,
+                                      uint32_t max_size,
+                                      uint32_t* size_out) {
+  struct token size_token = get_token(message);
+  int size_value = token_to_int(size_token);
+  if (size_token.length == 0 || size_value <= 0) {
+    respond(rsp,
+            "[!] Add %s: %s %s must be positive\n",
+            item_name,
+            component,
+            unit);
+    return false;
+  }
+  if (max_size && (uint32_t)size_value > max_size) {
+    respond(rsp,
+            "[!] Add %s: %s %s must be at most %u\n",
+            item_name,
+            component,
+            unit,
+            max_size);
+    return false;
+  }
+  *size_out = (uint32_t)size_value;
+  return true;
 }
 
 static void handle_domain_add(FILE* rsp, struct token domain, char* message) {
@@ -221,40 +260,34 @@ static void handle_domain_add(FILE* rsp, struct token domain, char* message) {
   if (token_equals(command, COMMAND_ADD_ITEM)) {
   } else if (command.length > 0) {
     if (bar_item->type == BAR_COMPONENT_GRAPH) {
-      struct token width = get_token(&message);
-      int width_value = token_to_int(width);
-      if (width.length == 0 || width_value <= 0) {
-        respond(rsp,
-                "[!] Add %s: Graph width must be positive\n",
-                name.text);
+      uint32_t width_value;
+      if (!bar_item_parse_setup_size(rsp, &message, name.text,
+                                     "Graph", "width", GRAPH_WIDTH_MAX,
+                                     &width_value)) {
         bar_manager_remove_item(&g_bar_manager, bar_item);
         return;
       }
-      graph_setup(&bar_item->graph, (uint32_t)width_value);
+      graph_setup(&bar_item->graph, width_value);
     }
     else if (bar_item->type == BAR_COMPONENT_SLIDER) {
-      struct token width = get_token(&message);
-      int width_value = token_to_int(width);
-      if (width.length == 0 || width_value <= 0) {
-        respond(rsp,
-                "[!] Add %s: Slider width must be positive\n",
-                name.text);
+      uint32_t width_value;
+      if (!bar_item_parse_setup_size(rsp, &message, name.text,
+                                     "Slider", "width", 0,
+                                     &width_value)) {
         bar_manager_remove_item(&g_bar_manager, bar_item);
         return;
       }
-      slider_setup(&bar_item->slider, (uint32_t)width_value);
+      slider_setup(&bar_item->slider, width_value);
     }
     else if (bar_item->type == BAR_COMPONENT_RING) {
-      struct token diameter = get_token(&message);
-      int diameter_value = token_to_int(diameter);
-      if (diameter.length == 0 || diameter_value <= 0) {
-        respond(rsp,
-                "[!] Add %s: Ring diameter must be positive\n",
-                name.text);
+      uint32_t diameter_value;
+      if (!bar_item_parse_setup_size(rsp, &message, name.text,
+                                     "Ring", "diameter", 0,
+                                     &diameter_value)) {
         bar_manager_remove_item(&g_bar_manager, bar_item);
         return;
       }
-      ring_setup(&bar_item->ring, (uint32_t)diameter_value);
+      ring_setup(&bar_item->ring, diameter_value);
     }
     else if (bar_item->type == BAR_COMPONENT_ALIAS) {
       char* tmp_name = string_copy(name.text);
@@ -311,8 +344,10 @@ static void handle_domain_add(FILE* rsp, struct token domain, char* message) {
           }
           free(bar_items);
         } else if (first) {
+          // bar_manager_remove_item frees bar_item; return instead of
+          // break so the popup block below cannot read it.
           bar_manager_remove_item(&g_bar_manager, bar_item);
-          break;
+          return;
         }
         member = get_token(&message);
       }
@@ -511,8 +546,14 @@ static bool handle_domain_bar(FILE *rsp, struct token domain, char *message) {
       respond(rsp, "[!] Bar: Invalid position '%s'\n", position.text);
     }
   } else if (token_equals(command, PROPERTY_LABEL_ROTATION)) {
-    needs_refresh = bar_manager_set_label_rotation(&g_bar_manager,
-                                token_to_int(get_token(&message)));
+    struct token token = get_token(&message);
+    int degrees = token_to_int(token);
+    int normalized = ((degrees % 360) + 360) % 360;
+    if (normalized != 0 && normalized != 90 && normalized != 270) {
+      respond(rsp, "[!] Bar: Invalid label_rotation '%s'\n", token.text);
+    } else {
+      needs_refresh = bar_manager_set_label_rotation(&g_bar_manager, degrees);
+    }
   } else if (token_equals(command, PROPERTY_CLIP)) {
     respond(rsp, "[!] Bar: Invalid property 'clip'\n");
   } else if (token_equals(command, PROPERTY_HEIGHT)) {
@@ -695,9 +736,29 @@ static void handle_domain_order(FILE* rsp, struct token domain, char* message) {
   bar_manager_refresh(&g_bar_manager, false);
 }
 
+// Mach messages arrive from local clients as an OOL buffer; the parser
+// below trusts a C string and builds stack buffers from token lengths, so
+// the payload must be a bounded, NUL-terminated string before parsing.
+#define MACH_MESSAGE_MAX_LENGTH (1 << 20)
+
 void handle_message_mach(struct mach_buffer* buffer) {
-  if (!buffer->message.descriptor.address) return;
-  char* message = buffer->message.descriptor.address;
+  mach_msg_size_t size = buffer->message.descriptor.size;
+  char* address = buffer->message.descriptor.address;
+  if (!address || size == 0 || size > MACH_MESSAGE_MAX_LENGTH) {
+    return;
+  }
+  // Parse an owned copy, not the descriptor buffer: get_token and
+  // get_batch_line read one byte past a NUL terminator, and the first NUL
+  // ending early (e.g. "x\0y\0") lets parsing reach the last declared
+  // byte, where the OOL mapping may end exactly at size. Size + 2 with
+  // both appended bytes NUL keeps every one-past read in bounds without
+  // assuming the declared buffer is fully initialized beyond its tokens.
+  char* payload = malloc((size_t)size + 2);
+  if (!payload) return;
+  memcpy(payload, address, size);
+  payload[size] = '\0';
+  payload[size + 1] = '\0';
+  char* message = payload;
   char* response = NULL;
   size_t length = 0;
   FILE* rsp = open_memstream(&response, &length);
@@ -844,6 +905,7 @@ void handle_message_mach(struct mach_buffer* buffer) {
       free(rbr_msg);
     } else if (token_equals(command, DOMAIN_EXIT)) {
       bar_manager_destroy(&g_bar_manager);
+      free(payload);
       exit(0);
     } else if (token_equals(command, DOMAIN_HOTLOAD)) {
       struct token token = get_token(&message);
@@ -893,6 +955,7 @@ void handle_message_mach(struct mach_buffer* buffer) {
                                                              length + 1,
                                                              false      );
   if (response) free(response);
+  free(payload);
 }
 
 MACH_HANDLER(mach_message_handler) {

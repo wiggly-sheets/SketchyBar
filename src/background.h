@@ -1,6 +1,16 @@
 #pragma once
 #include "image.h"
 
+// Per-bar clip record: only the fields background_clip_needs_update
+// compares and background_clip_bar draws with. It is not a background --
+// no image/shadow/text pointers are aliased, so freeing is plain free.
+struct background_clip {
+  CGRect bounds;
+  uint32_t corner_radius;
+  int x_offset;
+  int y_offset;
+};
+
 struct background {
   bool enabled;
   float clip;
@@ -37,7 +47,7 @@ struct background {
   struct color gradient_color_1;
   struct color gradient_color_2;
 
-  struct background** clips;
+  struct background_clip** clips;
   uint32_t num_clips;
 };
 
@@ -61,7 +71,7 @@ bool background_set_gradient_color_2(struct background* background, uint32_t col
 
 void background_draw(struct background* background, CGContextRef context);
 
-struct background* background_get_clip(struct background* background, uint32_t adid);
+struct background_clip* background_get_clip(struct background* background, uint32_t adid);
 void background_clip_bar(struct background* background, CGFloat offset_x, CGFloat offset_y, struct bar* bar);
 bool background_has_clip_for_bar(struct background* background, struct bar* bar);
 void background_clear_clip_for_bar(struct background* background, struct bar* bar);

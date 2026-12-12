@@ -14,8 +14,6 @@ struct alias {
   char* name;
   char* owner;
 
-  pid_t pid;
-
   // The item is drawn by MenuBarAgent (macOS 27 and later), see menubar_agent.h
   bool menubar_agent;
   CGRect crop;
