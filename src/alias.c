@@ -348,7 +348,10 @@ static CGImageRef alias_capture_window(struct window* window, bool* disabled) {
   g_capture_image = CGImageRetain(image_ref);
   g_capture_wid = window->id;
   g_capture_size = window->frame.size;
-  g_capture_time = now;
+  // Stamp at completion: now was sampled before the capture, which can
+  // itself take longer than the cache window. The TTL then covers the
+  // capture age instead of expiring it on arrival.
+  g_capture_time = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW_APPROX);
   return image_ref;
 }
 

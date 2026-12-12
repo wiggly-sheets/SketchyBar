@@ -1,3 +1,4 @@
+#include <limits.h>
 #include "shapes.h"
 #include "misc/defines.h"
 
@@ -104,7 +105,10 @@ uint32_t shapes_get_length(struct shape_list* list) {
     length += shape_flow_contribution(shape, shape_resolved_width(shape, 0));
   }
   if (length < 0) length = 0;
-  return length > UINT32_MAX ? UINT32_MAX : (uint32_t)length;
+  // Cap below INT_MAX, not UINT32_MAX: callers add this to signed and
+  // unsigned positions, and a saturated return must stay a sane length.
+  return length > (int64_t)INT_MAX - 1 ? (uint32_t)(INT_MAX - 1)
+                                       : (uint32_t)length;
 }
 
 void shapes_calculate_bounds(struct shape_list* list,

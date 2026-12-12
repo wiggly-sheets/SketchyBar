@@ -102,10 +102,11 @@ static int client_send_message(int argc, char **argv) {
                                 true                     );
 
   free(message);
-  if (!rsp) return EXIT_SUCCESS;
+  if (!rsp) return EXIT_FAILURE;
 
   if (strlen(rsp) > 2 && rsp[1] == '!') {
     fprintf(stderr, "%s", rsp);
+    free(rsp);
     return EXIT_FAILURE;
   } else {
     fprintf(stdout, "%s", rsp);

@@ -1,3 +1,4 @@
+#include <limits.h>
 #include "message.h"
 #include "app_windows.h"
 #include "bar_manager.h"
@@ -101,6 +102,8 @@ static void handle_domain_trigger(FILE* rsp, struct token domain, char* message)
     forced_network_event();
   } else if (token_equals(event, COMMAND_SUBSCRIBE_POWER_SOURCE_CHANGE)) {
     forced_power_event();
+  } else if (token_equals(event, COMMAND_SUBSCRIBE_BATTERY_CHANGE)) {
+    forced_battery_event();
   } else {
     bar_manager_custom_events_trigger(&g_bar_manager, event.text, &env_vars);
   }
@@ -272,7 +275,7 @@ static void handle_domain_add(FILE* rsp, struct token domain, char* message) {
     else if (bar_item->type == BAR_COMPONENT_SLIDER) {
       uint32_t width_value;
       if (!bar_item_parse_setup_size(rsp, &message, name.text,
-                                     "Slider", "width", 0,
+                                     "Slider", "width", SLIDER_WIDTH_MAX,
                                      &width_value)) {
         bar_manager_remove_item(&g_bar_manager, bar_item);
         return;
@@ -282,7 +285,7 @@ static void handle_domain_add(FILE* rsp, struct token domain, char* message) {
     else if (bar_item->type == BAR_COMPONENT_RING) {
       uint32_t diameter_value;
       if (!bar_item_parse_setup_size(rsp, &message, name.text,
-                                     "Ring", "diameter", 0,
+                                     "Ring", "diameter", RING_DIAMETER_MAX,
                                      &diameter_value)) {
         bar_manager_remove_item(&g_bar_manager, bar_item);
         return;
@@ -371,6 +374,16 @@ static void handle_domain_add(FILE* rsp, struct token domain, char* message) {
         return;
       }
       struct bar_item* target_item = g_bar_manager.bar_items[item_index_for_name];
+      if (target_item == bar_item) {
+        respond(rsp,
+                "[!] Add (Popup) %s: Item '%s' is not a valid popup host\n",
+                bar_item->name,
+                key_value_pair.value);
+
+        free(pair);
+        bar_manager_remove_item(&g_bar_manager, bar_item);
+        return;
+      }
       popup_add_item(&target_item->popup, bar_item);
     }
     free(pair);
@@ -380,6 +393,14 @@ static void handle_domain_add(FILE* rsp, struct token domain, char* message) {
 }
 
 static void handle_domain_default(FILE* rsp, struct token domain, char* message) {
+  // Reset belongs to --default only: --set <item> reset=... must not wipe
+  // the defaults as a side effect on a regular item.
+  char* cursor = message;
+  struct token property = get_token(&cursor);
+  if (token_equals(property, COMMAND_DEFAULT_RESET)) {
+    bar_item_reset_default();
+    return;
+  }
   bar_item_parse_set_message(&g_bar_manager.default_item, message, rsp);
 }
 
@@ -547,12 +568,24 @@ static bool handle_domain_bar(FILE *rsp, struct token domain, char *message) {
     }
   } else if (token_equals(command, PROPERTY_LABEL_ROTATION)) {
     struct token token = get_token(&message);
-    int degrees = token_to_int(token);
-    int normalized = ((degrees % 360) + 360) % 360;
-    if (normalized != 0 && normalized != 90 && normalized != 270) {
+    // token_to_int is a bare strtol ("abc" -> 0, "90abc" -> 90); require the
+    // whole token to be consumed so garbage cannot silently reset rotation.
+    char* end = NULL;
+    long value = token.length > 0 ? strtol(token.text, &end, 0) : 0;
+    bool valid = token.length > 0
+                 && end == token.text + token.length
+                 && value >= INT_MIN
+                 && value <= INT_MAX;
+    if (!valid) {
       respond(rsp, "[!] Bar: Invalid label_rotation '%s'\n", token.text);
     } else {
-      needs_refresh = bar_manager_set_label_rotation(&g_bar_manager, degrees);
+      int degrees = (int)value;
+      int normalized = ((degrees % 360) + 360) % 360;
+      if (normalized != 0 && normalized != 90 && normalized != 270) {
+        respond(rsp, "[!] Bar: Invalid label_rotation '%s'\n", token.text);
+      } else {
+        needs_refresh = bar_manager_set_label_rotation(&g_bar_manager, degrees);
+      }
     }
   } else if (token_equals(command, PROPERTY_CLIP)) {
     respond(rsp, "[!] Bar: Invalid property 'clip'\n");
@@ -596,7 +629,9 @@ static char* get_batch_line(char** message) {
       break;
     }
 
-    if (*cursor == '\0' && *(cursor + 1) == '-')
+    // A new domain starts with "--"; a single '-' is a value (e.g. a
+    // negative --push sample) and must stay in this batch line.
+    if (*cursor == '\0' && *(cursor + 1) == '-' && *(cursor + 2) == '-')
       break;
 
     cursor++;

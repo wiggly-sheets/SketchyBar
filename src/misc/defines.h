@@ -213,6 +213,10 @@ enum item_slot { SLOT_LEFT = 'l', SLOT_CENTER = 'c', SLOT_CENTER_LEFT = 'q', SLO
 // Graph sample count cap: width sizes the sample buffer (4 bytes each) and
 // is looped over when drawing, so an unbounded token could exhaust memory.
 #define GRAPH_WIDTH_MAX 4096
+// Same bound for slider width and ring diameter: both size layout directly
+// and feed the signed content-length sum in bar_item.c.
+#define SLIDER_WIDTH_MAX 4096
+#define RING_DIAMETER_MAX 4096
 
 #define TYPE_GRAPH  "graph"
 #define TYPE_RING  "ring"

@@ -555,15 +555,18 @@ bool bar_item_set_media_cover(struct bar_item* bar_item, struct image* image) {
 }
 
 static uint32_t bar_item_get_content_length(struct bar_item* bar_item) {
-  int length = text_get_length(&bar_item->icon, false)
-         + text_get_length(&bar_item->label, false)
-         + (bar_item->has_graph  ? graph_get_length(&bar_item->graph) : 0)
-         + (bar_item->has_ring   ? ring_get_length(&bar_item->ring) : 0)
-         + (bar_item->has_slider ? slider_get_length(&bar_item->slider) : 0)
-         + (bar_item->has_alias  ? alias_get_length(&bar_item->alias) : 0)
-         + shapes_get_length(&bar_item->shapes);
- 
-  return max(length, 0);
+  // Accumulate in int64: individual lengths are uint32 and a plain int sum
+  // could wrap negative and collapse the label offset to the icon edge.
+  int64_t length = (int64_t)text_get_length(&bar_item->icon, false)
+                 + (int64_t)text_get_length(&bar_item->label, false)
+                 + (bar_item->has_graph  ? (int64_t)graph_get_length(&bar_item->graph) : 0)
+                 + (bar_item->has_ring   ? (int64_t)ring_get_length(&bar_item->ring) : 0)
+                 + (bar_item->has_slider ? (int64_t)slider_get_length(&bar_item->slider) : 0)
+                 + (bar_item->has_alias  ? (int64_t)alias_get_length(&bar_item->alias) : 0)
+                 + (int64_t)shapes_get_length(&bar_item->shapes);
+
+  if (length < 0) length = 0;
+  return length > UINT32_MAX ? UINT32_MAX : (uint32_t)length;
 }
 
 uint32_t bar_item_get_length(struct bar_item* bar_item, bool ignore_override) {
@@ -712,6 +715,13 @@ CGPoint bar_item_calculate_shadow_offsets(struct bar_item* bar_item) {
   return offset;
 }
 
+// bar_height minus (border_width + 1), saturated at 0: a border wider
+// than the bar would otherwise wrap the uint32 subtraction.
+static uint32_t bar_item_saturating_sub_border(uint32_t height, uint32_t border_width) {
+  uint64_t amount = (uint64_t)border_width + 1;
+  return (uint64_t)height > amount ? height - (uint32_t)amount : 0;
+}
+
 uint32_t bar_item_calculate_bounds_with_override(struct bar_item* bar_item, CGFloat bar_height, CGFloat x, CGFloat y, CGFloat custom_width_override) {
   // CGFloat outside [0, UINT32_MAX] is undefined when cast to uint32_t;
   // clamp both ends first. In-range values cast exactly as before.
@@ -788,15 +798,18 @@ uint32_t bar_item_calculate_bounds_with_override(struct bar_item* bar_item, CGFl
     // Same policy as the background branch below: never read the derived
     // bounds.height back as configuration. For non-override items the outer
     // height is the bar canvas (exactly what layout stored in bounds), so
-    // only the stale-bounds read disappears; the border subtraction stays
-    // gated on enabled exactly as before, so disabled backgrounds keep
-    // their old graph height too.
-    uint32_t height = bar_item->background.overrides_height
+    // only the stale-bounds read disappears. The configured override is
+    // read only while the background is enabled, matching the base code
+    // (which mirrored it into bounds only on that path); a disabled
+    // background keeps the bar-canvas height as before.
+    uint32_t height = bar_item->background.enabled
+                      && bar_item->background.overrides_height
                       ? background_configured_height(&bar_item->background)
-                      : (bar_height_u
-                         - (g_bar_manager.background.border_width + 1));
+                      : bar_item_saturating_sub_border(bar_height_u,
+                                                       g_bar_manager.background.border_width);
     if (bar_item->background.enabled)
-      height -= bar_item->background.border_width + 1;
+      height = bar_item_saturating_sub_border(height,
+                                              bar_item->background.border_width);
 
     graph_calculate_bounds(&bar_item->graph,
                            sandwich_position,
@@ -810,8 +823,8 @@ uint32_t bar_item_calculate_bounds_with_override(struct bar_item* bar_item, CGFl
     // other backgrounds' bounds directly, so they never reach this branch.
     uint32_t height = bar_item->background.overrides_height
                       ? background_configured_height(&bar_item->background)
-                      : (bar_height_u
-                         - (g_bar_manager.background.border_width + 1));
+                      : bar_item_saturating_sub_border(bar_height_u,
+                                                       g_bar_manager.background.border_width);
 
     background_calculate_bounds(&bar_item->background,
                                 x,
@@ -981,40 +994,58 @@ static void bar_item_clear_pointers(struct bar_item* bar_item) {
   window_init(&bar_item->alias.window);
 }
 
-void bar_item_inherit_from_item(struct bar_item* bar_item, struct bar_item* ancestor) {
-  // A clone is initialized from the default item and then inherits its
-  // parent, so this can run twice on one item. The copy helpers below do
-  // not free their destination, so release everything owned by a previous
-  // run first; on a fresh (zeroed/initialized) item these are no-ops.
+// Releases everything this item owns on its own. This is the single
+// ownership list shared by bar_item_destroy and the inherit pre-cleanup
+// below (clear_pointers is a different job: it nulls without freeing the
+// ancestor-copied pointers after memcpy). keep_strings preserves
+// name/script/click_script/tooltip, which inherit saves and restores.
+// destroy_popup selects the full popup teardown (member items included)
+// used when the item itself dies; inherit only releases the popup
+// background so it never drops members from the manager as a side effect.
+static void bar_item_release_owned(struct bar_item* bar_item,
+                                   bool keep_strings,
+                                   bool destroy_popup) {
+  if (!keep_strings) {
+    if (bar_item->name) free(bar_item->name);
+    if (bar_item->script) free(bar_item->script);
+    if (bar_item->click_script) free(bar_item->click_script);
+    if (bar_item->tooltip) free(bar_item->tooltip);
+  }
+
   text_destroy(&bar_item->icon);
   text_destroy(&bar_item->label);
-  // slider_destroy also releases slider background/foreground (and their
-  // owned images), which background_copy would otherwise overwrite.
+  graph_destroy(&bar_item->graph);
+  alias_destroy(&bar_item->alias);
   slider_destroy(&bar_item->slider);
   ring_destroy(&bar_item->ring);
-  // graph_destroy skips disabled graphs, but graph_setup overwrites y
-  // unconditionally: free it directly so a prior allocation cannot leak.
-  if (bar_item->graph.y) {
-    free(bar_item->graph.y);
-    bar_item->graph.y = NULL;
-  }
   shapes_destroy(&bar_item->shapes);
-  env_vars_destroy(&bar_item->signal_args.env_vars);
-  alias_destroy(&bar_item->alias);
-  background_destroy(&bar_item->background);
-  background_destroy(&bar_item->popup.background);
-  for (int j = 1; j <= bar_item->num_windows; j++)
-    bar_item_remove_window(bar_item, j);
-  if (bar_item->windows) free(bar_item->windows);
-  bar_item->windows = NULL;
-  bar_item->num_windows = 0;
-  // Same ownership guard as bar_item_destroy: a previous inherit may have
-  // given this item its own group; memcpy + clear_pointers would leak it.
+
   if (bar_item->group && bar_item->type == BAR_COMPONENT_GROUP)
     group_destroy(bar_item->group);
   else if (bar_item->group)
     group_remove_member(bar_item->group, bar_item);
   bar_item->group = NULL;
+
+  env_vars_destroy(&bar_item->signal_args.env_vars);
+  if (destroy_popup)
+    popup_destroy(&bar_item->popup);
+  else
+    background_destroy(&bar_item->popup.background);
+  background_destroy(&bar_item->background);
+
+  for (int j = 1; j <= bar_item->num_windows; j++)
+    bar_item_remove_window(bar_item, j);
+  if (bar_item->windows) free(bar_item->windows);
+  bar_item->windows = NULL;
+  bar_item->num_windows = 0;
+}
+
+void bar_item_inherit_from_item(struct bar_item* bar_item, struct bar_item* ancestor) {
+  // A clone is initialized from the default item and then inherits its
+  // parent, so this can run twice on one item. The copy helpers below do
+  // not free their destination, so release everything owned by a previous
+  // run first; on a fresh (zeroed/initialized) item this is a no-op.
+  bar_item_release_owned(bar_item, true, false);
   
   char* name = bar_item->name;
   char* script = bar_item->script;
@@ -1116,36 +1147,10 @@ void bar_item_inherit_from_item(struct bar_item* bar_item, struct bar_item* ance
 }
 
 void bar_item_destroy(struct bar_item* bar_item, bool free_memory) {
-  if (bar_item->name) free(bar_item->name);
-  if (bar_item->script) free(bar_item->script);
-  if (bar_item->click_script) free(bar_item->click_script);
-  if (bar_item->tooltip) free(bar_item->tooltip);
-
   if (g_bar_manager.tooltip.host == bar_item)
     tooltip_hide(&g_bar_manager.tooltip);
 
-  text_destroy(&bar_item->icon);
-  text_destroy(&bar_item->label);
-
-  graph_destroy(&bar_item->graph);
-  alias_destroy(&bar_item->alias);
-  slider_destroy(&bar_item->slider);
-  ring_destroy(&bar_item->ring);
-  shapes_destroy(&bar_item->shapes);
-
-  if (bar_item->group && bar_item->type == BAR_COMPONENT_GROUP)
-    group_destroy(bar_item->group);
-  else if (bar_item->group)
-    group_remove_member(bar_item->group, bar_item);
-
-  env_vars_destroy(&bar_item->signal_args.env_vars);
-  popup_destroy(&bar_item->popup);
-  background_destroy(&bar_item->background);
-
-  for (int j = 1; j <= bar_item->num_windows; j++) {
-    bar_item_remove_window(bar_item, j);
-  }
-  if (bar_item->windows) free(bar_item->windows);
+  bar_item_release_owned(bar_item, false, true);
 
   if (free_memory) free(bar_item);
 }
@@ -1334,6 +1339,18 @@ static bool bar_item_token_to_bit(const char* text, uint32_t* bit) {
   return true;
 }
 
+// Releases and reinitializes the default item. Detach from a host popup
+// first so no list keeps pointing at the reset item. Full popup teardown
+// stays out (destroy_popup false): it would remove items hosted on the
+// default popup from the manager, which a reset never did before.
+void bar_item_reset_default(void) {
+  if (g_bar_manager.default_item.parent)
+    popup_remove_item(&g_bar_manager.default_item.parent->popup,
+                      &g_bar_manager.default_item);
+  bar_item_release_owned(&g_bar_manager.default_item, false, false);
+  bar_item_init(&g_bar_manager.default_item, NULL);
+}
+
 void bar_item_parse_set_message(struct bar_item* bar_item, char* message, FILE* rsp) {
   bool needs_refresh = false;
   struct token property = get_token(&message);
@@ -1437,23 +1454,50 @@ void bar_item_parse_set_message(struct bar_item* bar_item, char* message, FILE* 
     bar_item->update_frequency = token_to_uint32t(get_token(&message));
   } else if (token_equals(property, PROPERTY_POSITION)) {
     struct token position = get_token(&message);
-    bar_item_set_position(bar_item, position.text);
     struct key_value_pair key_value_pair = get_key_value_pair(position.text,
                                                               '.'           );
 
-    if (key_value_pair.key && key_value_pair.value) {
-      if (key_value_pair.key[0] == SLOT_POPUP) {
-        int item_index_for_name = bar_manager_get_item_index_for_name(&g_bar_manager,
-                                                                      key_value_pair.value);
-        if (item_index_for_name < 0) {
-          respond(rsp, "[!] Item Position (%s): Item '%s' is not a valid popup host\n", bar_item->name, key_value_pair.value);
+    if (key_value_pair.key && key_value_pair.value
+        && key_value_pair.key[0] == SLOT_POPUP) {
+      // Validate the host before bar_item_set_position mutates position
+      // and removes the old popup membership; on failure the item must
+      // keep its previous position and parent.
+      if (bar_item == &g_bar_manager.default_item) {
+        // The default item is a template inherited by new items; it must
+        // never join a real popup list (reset would leave a phantom
+        // member behind, and inherit already falls back to SLOT_LEFT).
+        respond(rsp, "[!] Item Position (%s): Default item cannot be in a popup\n", bar_item->name);
+        return;
+      }
+      int item_index_for_name = bar_manager_get_item_index_for_name(&g_bar_manager,
+                                                                    key_value_pair.value);
+      if (item_index_for_name < 0) {
+        respond(rsp, "[!] Item Position (%s): Item '%s' is not a valid popup host\n", bar_item->name, key_value_pair.value);
+        return;
+      }
+      struct bar_item* target_item = g_bar_manager.bar_items[item_index_for_name];
+      // Reject self-hosting/cycles up front, bounded by the item count:
+      // popup_add_item would refuse silently after set_position had
+      // already orphaned the item from its previous popup.
+      struct bar_item* host = target_item;
+      for (int depth = 0; host && depth <= (int)g_bar_manager.bar_item_count; depth++) {
+        if (host == bar_item) {
+          respond(rsp, "[!] Item Position (%s): Item '%s' would create a popup cycle\n", bar_item->name, key_value_pair.value);
           return;
         }
-        struct bar_item* target_item = g_bar_manager.bar_items[item_index_for_name];
-        popup_add_item(&target_item->popup, bar_item);
-      } else {
-        bar_item->parent = NULL;
+        host = host->parent;
       }
+      bar_item_set_position(bar_item, position.text);
+      popup_add_item(&target_item->popup, bar_item);
+    } else {
+      // Honor failure: an invalid first char leaves membership untouched,
+      // so parent must not be cleared underneath a live popup list entry.
+      if (!bar_item_set_position(bar_item, position.text)) {
+        respond(rsp, "[!] Item Position (%s): Invalid position '%s'\n", bar_item->name, key_value_pair.key ? key_value_pair.key : position.text);
+        return;
+      }
+      if (key_value_pair.key && key_value_pair.value)
+        bar_item->parent = NULL;
     }
     needs_refresh = true;
   } else if (token_equals(property, PROPERTY_ALIGN)) {
@@ -1559,8 +1603,6 @@ void bar_item_parse_set_message(struct bar_item* bar_item, char* message, FILE* 
     bar_item->ignore_association = evaluate_boolean_state(get_token(&message),
                                                           bar_item->ignore_association);
     needs_refresh = true;
-  } else if (token_equals(property, COMMAND_DEFAULT_RESET)) {
-    bar_item_init(&g_bar_manager.default_item, NULL);
   } else if (token_equals(property, PROPERTY_EVENT_PORT)) {
     struct token token = get_token(&message);
     if (token.text && token.length > 0)

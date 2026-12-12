@@ -289,6 +289,10 @@ static inline char *token_to_string(struct token token) {
   return result;
 }
 
+static inline struct token token_from_cstr(const char* text) {
+  return (struct token){ (char*)text, strlen(text) };
+}
+
 static inline uint32_t token_to_uint32t(struct token token) {
   char buffer[token.length + 1];
   memcpy(buffer, token.text, token.length);
@@ -536,7 +540,10 @@ static inline int mission_control_index(uint64_t sid) {
     for (int j = 0; j < spaces_count; ++j) {
       CFDictionaryRef space_ref = CFArrayGetValueAtIndex(spaces_ref, j);
       CFNumberRef sid_ref = CFDictionaryGetValue(space_ref, CFSTR("id64"));
-      if (!sid_ref) continue;
+      if (!sid_ref) {
+        ++desktop_cnt;
+        continue;
+      }
       CFNumberGetValue(sid_ref, CFNumberGetType(sid_ref), &result);
       if (sid == result) goto out;
 
@@ -568,7 +575,10 @@ static inline uint64_t dsid_from_sid(uint32_t sid) {
     for (int j = 0; j < spaces_count; ++j) {
       CFDictionaryRef space_ref = CFArrayGetValueAtIndex(spaces_ref, j);
       CFNumberRef sid_ref = CFDictionaryGetValue(space_ref, CFSTR("id64"));
-      if (!sid_ref) continue;
+      if (!sid_ref) {
+        ++desktop_cnt;
+        continue;
+      }
       CFNumberGetValue(sid_ref, CFNumberGetType(sid_ref), &result);
       if (sid == desktop_cnt) goto out;
 

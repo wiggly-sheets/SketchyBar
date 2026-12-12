@@ -53,7 +53,15 @@ static bool bar_item_subdomain_popup(FILE* rsp, const char* property, char* mess
 
 static bool bar_item_subdomain_shape(FILE* rsp, const char* property, char* message, void* context) {
   struct bar_item_subdomain_context* subdomain_context = context;
-  subdomain_context->needs_refresh = shapes_parse_sub_domain(&subdomain_context->bar_item->shapes,
+  struct bar_item* bar_item = subdomain_context->bar_item;
+  // Brackets never draw shapes (bar_item_draw returns before shapes_draw
+  // and the solver skips GROUP bounds), so a shape here would claim
+  // content length and silently never appear.
+  if (bar_item->type == BAR_COMPONENT_GROUP) {
+    respond(rsp, "[!] Item (%s): Trying to set a shape property on a bracket item\n", bar_item->name);
+    return true;
+  }
+  subdomain_context->needs_refresh = shapes_parse_sub_domain(&bar_item->shapes,
                                                              rsp,
                                                              bar_item_subdomain_token(property),
                                                              message);
@@ -88,10 +96,28 @@ static bool bar_item_subdomain_alias(FILE* rsp, const char* property, char* mess
   return true;
 }
 
+// Peeks at the width token without consuming message: the add path caps
+// slider/ring sizes (message.c), but --set slider.width / ring.width goes
+// straight to the setters, so reject oversized values here first. Values
+// <= 0 keep flowing to the component parsers and their existing errors.
+static bool bar_item_subdomain_width_exceeds(char* message, uint32_t max_size, struct token* token_out) {
+  char* cursor = message;
+  struct token token = get_token(&cursor);
+  *token_out = token;
+  return token_to_int(token) > (int)max_size;
+}
+
 static bool bar_item_subdomain_slider(FILE* rsp, const char* property, char* message, void* context) {
   struct bar_item_subdomain_context* subdomain_context = context;
   struct bar_item* bar_item = subdomain_context->bar_item;
   if (bar_item->has_slider || bar_item == &g_bar_manager.default_item) {
+    struct token property_token = bar_item_subdomain_token(property);
+    struct token width_token;
+    if (token_equals(property_token, PROPERTY_WIDTH)
+        && bar_item_subdomain_width_exceeds(message, SLIDER_WIDTH_MAX, &width_token)) {
+      respond(rsp, "[!] Slider: Invalid width '%s'\n", width_token.text);
+      return true;
+    }
     subdomain_context->needs_refresh = slider_parse_sub_domain(&bar_item->slider,
                                                                rsp,
                                                                bar_item_subdomain_token(property),
@@ -106,6 +132,13 @@ static bool bar_item_subdomain_ring(FILE* rsp, const char* property, char* messa
   struct bar_item_subdomain_context* subdomain_context = context;
   struct bar_item* bar_item = subdomain_context->bar_item;
   if (bar_item->has_ring || bar_item == &g_bar_manager.default_item) {
+    struct token property_token = bar_item_subdomain_token(property);
+    struct token width_token;
+    if (token_equals(property_token, PROPERTY_WIDTH)
+        && bar_item_subdomain_width_exceeds(message, RING_DIAMETER_MAX, &width_token)) {
+      respond(rsp, "[!] Ring: Invalid width '%s'\n", width_token.text);
+      return true;
+    }
     subdomain_context->needs_refresh = ring_parse_sub_domain(&bar_item->ring,
                                                              rsp,
                                                              bar_item_subdomain_token(property),

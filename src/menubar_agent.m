@@ -23,6 +23,10 @@ static uint64_t g_cached_time = 0;
 // Without it a failed read leaves g_cached_items NULL and every alias
 // update would scan again.
 static bool g_cached_valid = false;
+// Whether the cache holds a COMPLETE scan, tracked separately from cache
+// presence: a truncated first scan is cached provisionally, but must not
+// masquerade as complete and freeze the item set at the truncation point.
+static bool g_cached_complete = false;
 
 static pid_t menubar_agent_pid(void) {
   @autoreleasepool {
@@ -63,6 +67,10 @@ static CFTypeRef ax_copy_attribute(AXUIElementRef element, CFStringRef attribute
   return value;
 }
 
+static bool menubar_agent_deadline_passed(uint64_t deadline) {
+  return clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW_APPROX) >= deadline;
+}
+
 static char* ax_copy_identifier(AXUIElementRef element) {
   CFTypeRef identifier = ax_copy_attribute(element, kAXIdentifierAttribute);
   if (!identifier) return NULL;
@@ -88,13 +96,18 @@ static pid_t menubar_agent_resolve_owner(AXUIElementRef child,
                                          pid_t agent_pid,
                                          uint64_t deadline,
                                          char** identifier,
-                                         AXUIElementRef* item_element) {
+                                         AXUIElementRef* item_element,
+                                         bool* truncated) {
   AXUIElementRef element = (AXUIElementRef)CFRetain(child);
   pid_t owner = agent_pid;
   if (identifier) *identifier = NULL;
+  if (truncated) *truncated = false;
 
   for (int depth = 0; depth < MENUBAR_AGENT_MAX_DEPTH; depth++) {
-    if (clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW_APPROX) >= deadline) break;
+    if (menubar_agent_deadline_passed(deadline)) {
+      if (truncated) *truncated = true;
+      break;
+    }
     if (identifier) {
       char* element_identifier = ax_copy_identifier(element);
       if (element_identifier) {
@@ -103,11 +116,24 @@ static pid_t menubar_agent_resolve_owner(AXUIElementRef child,
       }
     }
 
+    // Recheck between steps: each query can burn a full messaging timeout,
+    // so a head-only check lets one item overrun the budget by several
+    // timeouts. Aborting here bounds the overrun to one in-flight query.
+    if (menubar_agent_deadline_passed(deadline)) {
+      if (truncated) *truncated = true;
+      break;
+    }
+
     pid_t pid = 0;
     AXUIElementSetMessagingTimeout(element, MENUBAR_AGENT_MESSAGING_TIMEOUT);
     if (AXUIElementGetPid(element, &pid) != kAXErrorSuccess) break;
     if (pid != agent_pid) {
       owner = pid;
+      break;
+    }
+
+    if (menubar_agent_deadline_passed(deadline)) {
+      if (truncated) *truncated = true;
       break;
     }
 
@@ -247,7 +273,7 @@ static uint32_t menubar_agent_read_items(struct menubar_agent_item** out,
   uint32_t count = 0;
   bool truncated = false;
   for (int i = 0; i < child_count; i++) {
-    if (clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW_APPROX) >= deadline) {
+    if (menubar_agent_deadline_passed(deadline)) {
       truncated = true;
       break;
     }
@@ -262,12 +288,20 @@ static uint32_t menubar_agent_read_items(struct menubar_agent_item** out,
       continue;
     }
 
+    if (menubar_agent_deadline_passed(deadline)) {
+      truncated = true;
+      break;
+    }
+
     char* identifier = NULL;
+    bool descent_truncated = false;
     pid_t owner = menubar_agent_resolve_owner(child,
                                               agent_pid,
                                               deadline,
                                               &identifier,
-                                              NULL        );
+                                              NULL,
+                                              &descent_truncated);
+    if (descent_truncated) truncated = true;
     char* owner_name = workspace_copy_app_name_for_pid(owner);
     if (!owner_name) owner_name = string_copy("");
 
@@ -320,17 +354,23 @@ uint32_t menubar_agent_copy_items(struct menubar_agent_item** items) {
       struct menubar_agent_item* fresh = NULL;
       bool complete = false;
       uint32_t fresh_count = menubar_agent_read_items(&fresh, &complete);
-      if (complete || !g_cached_items) {
+      if (complete || !g_cached_items || !g_cached_complete) {
+        // Replace the provisional partial cache too, so every retry scans
+        // with fresh results until one scan completes and settles the list.
         menubar_agent_items_free(g_cached_items, g_cached_count);
         g_cached_items = fresh;
         g_cached_count = fresh_count;
+        g_cached_complete = complete;
       } else {
         // Deadline expiry: keep the last complete list instead of caching
         // a truncated one (a truncated list would drop items, and every
         // read rescans from child 0 so the same items would starve).
         menubar_agent_items_free(fresh, fresh_count);
       }
-      g_cached_time = now;
+      // Stamp at completion, not with the pre-scan sample: a scan may run
+      // longer than the TTL, and stamping it early would expire the fresh
+      // list the moment it lands.
+      g_cached_time = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW_APPROX);
       g_cached_valid = true;
     }
 
@@ -387,7 +427,7 @@ bool menubar_agent_press(CGRect frame) {
       }
 
       AXUIElementRef element = NULL;
-      menubar_agent_resolve_owner(child, agent_pid, deadline, NULL, &element);
+      menubar_agent_resolve_owner(child, agent_pid, deadline, NULL, &element, NULL);
       if (!element) break;
 
       AXUIElementSetMessagingTimeout(element, MENUBAR_AGENT_MESSAGING_TIMEOUT);

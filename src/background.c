@@ -1,4 +1,6 @@
+#include <math.h>
 #include "background.h"
+#include "font.h"
 #include "image.h"
 #include "misc/helpers.h"
 #include "shadow.h"
@@ -77,6 +79,7 @@ bool background_set_color(struct background* background, uint32_t color) {
 }
 
 static bool background_set_clip(struct background* background, float clip) {
+  if (!float_is_finite(clip)) return false;
   if (background->clip == clip) return false;
   background->clip = clip;
   g_bar_manager.bar_needs_update = true;
@@ -97,6 +100,13 @@ bool background_set_gradient_enabled(struct background* background, bool enabled
 }
 
 bool background_set_gradient_angle(struct background* background, float angle) {
+  // token_to_float accepts inf/nan; storing one would poison the cos/sin
+  // in draw_gradient and print invalid JSON in serialize. Bit-pattern
+  // test, not isfinite: -ffast-math may fold isfinite to true (see the
+  // hazard note in font.h, where float_is_finite lives).
+  if (!float_is_finite(angle)) return false;
+  angle = fmodf(angle, 360.f);
+  if (angle < 0.f) angle += 360.f;
   if (background->gradient_angle == angle) return false;
   background->gradient_angle = angle;
   return true;

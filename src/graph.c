@@ -1,4 +1,5 @@
 #include "graph.h"
+#include "font.h"
 
 void graph_init(struct graph* graph) {
   graph->width = 0;
@@ -42,6 +43,9 @@ float graph_get_y(struct graph* graph, uint32_t i) {
 
 void graph_push_back(struct graph* graph, float y) {
   if (!graph->enabled || graph->width == 0 || !graph->y) return;
+  // Bit-pattern test: isfinite may fold under -ffast-math (see font.h).
+  // A non-finite sample would serialize as inf/nan (invalid JSON).
+  if (!float_is_finite(y)) return;
   graph->y[graph->cursor] = y;
 
   ++graph->cursor;
@@ -148,7 +152,13 @@ bool graph_parse_sub_domain(struct graph* graph, FILE* rsp, struct token propert
     return color_set_hex(&graph->fill_color,
                          token_to_uint32t(get_token(&message)));
   } else if (token_equals(property, PROPERTY_LINE_WIDTH)) {
-    graph->line_width = token_to_float(get_token(&message));
+    struct token token = get_token(&message);
+    float line_width = token_to_float(token);
+    if (!float_is_finite(line_width)) {
+      respond(rsp, "[!] Graph: Invalid line_width '%s'\n", token.text);
+      return false;
+    }
+    graph->line_width = line_width;
     return true;
   } 
   else {

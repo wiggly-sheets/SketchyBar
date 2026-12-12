@@ -143,7 +143,8 @@ void mach_message_callback(CFMachPortRef port, void* message, CFIndex size, void
   // would make it read unrelated header fields. Accept exactly one OOL
   // descriptor and drop everything else. The descriptor count only exists
   // on a complex message, so it is read after the complex-bit check.
-  if (!MACH_MSGH_BITS_IS_COMPLEX(header->msgh_bits)
+  if (size < (CFIndex)sizeof(struct mach_message)
+      || !MACH_MSGH_BITS_IS_COMPLEX(header->msgh_bits)
       || received->msgh_descriptor_count != 1
       || received->descriptor.type != MACH_MSG_OOL_DESCRIPTOR) {
     mach_msg_destroy(header);
