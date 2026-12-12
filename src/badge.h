@@ -2,16 +2,7 @@
 #include <CoreText/CoreText.h>
 #include "background.h"
 #include "font.h"
-
-// CoreText line state shared by struct text and struct badge. Both create and
-// measure their lines through text.h. It lives in badge.h because text.h
-// includes badge.h (struct text holds struct badge by value), so badge.h must
-// not include text.h.
-struct text_line {
-  CTLineRef line;
-  CGFloat ascent;
-  CGFloat descent;
-};
+#include "text_line.h"
 
 enum badge_anchor {
   BADGE_ANCHOR_TOP_LEFT,
@@ -53,8 +44,7 @@ struct badge {
 void badge_init(struct badge* badge);
 void badge_clear_pointers(struct badge* badge);
 // Precondition: badge must already be destroyed/cleared; badge_copy never
-// frees dest contents. Images are reference-copied (image_copy), so path and
-// symbol_name are not carried over.
+// frees dest contents. background_copy carries the full image state.
 void badge_copy(struct badge* badge, struct badge* source);
 void badge_calculate_bounds(struct badge* badge, CGRect parent);
 void badge_draw(struct badge* badge, CGContextRef context);

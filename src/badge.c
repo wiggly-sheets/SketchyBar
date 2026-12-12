@@ -197,6 +197,7 @@ void badge_init(struct badge* badge) {
 void badge_clear_pointers(struct badge* badge) {
   badge->string = NULL;
   badge->line.line = NULL;
+  badge->line.attributed_string = NULL;
   font_clear_pointers(&badge->font);
   background_clear_pointers(&badge->background);
 }
@@ -224,10 +225,20 @@ void badge_copy(struct badge* badge, struct badge* source) {
 void badge_calculate_bounds(struct badge* badge, CGRect parent) {
   if (!badge->drawing) return;
 
-  uint32_t box_width = badge_get_box_width(badge);
+  // Badge background padding is signed and can be configured negative via
+  // background.padding_*: keep the sum in int64_t and clamp the box width.
+  int64_t padding_left = badge->background.enabled
+                         ? (int64_t)badge->background.padding_left : 0;
+  int64_t padding_right = badge->background.enabled
+                          ? (int64_t)badge->background.padding_right : 0;
+  uint32_t content_width = badge_get_box_width(badge);
+  int64_t total_width = (int64_t)content_width + padding_left + padding_right;
+  uint32_t box_width = total_width > 0 ? (uint32_t)total_width : 0;
   CGFloat text_width = badge_get_text_width(badge);
+  // bounds.size.height is derived output that layout overwrites
+  // (background.h); read the configured override through its accessor.
   uint32_t box_height = badge->background.overrides_height
-                        ? badge->background.bounds.size.height
+                        ? background_configured_height(&badge->background)
                         : badge->bounds.size.height;
   if (!badge->background.overrides_height
       && badge->background.enabled
@@ -282,22 +293,22 @@ void badge_calculate_bounds(struct badge* badge, CGRect parent) {
 
   if (badge->advance_centering) {
     if (badge->align == SLOT_CENTER) {
-      badge->bounds.origin.x = box.origin.x
-                               + ((CGFloat)box_width - text_width) / 2.f;
+      badge->bounds.origin.x = box.origin.x + padding_left
+                               + ((CGFloat)content_width - text_width) / 2.f;
     } else if (badge->align == SLOT_RIGHT) {
-      badge->bounds.origin.x = box.origin.x
-                               + (CGFloat)box_width - text_width;
+      badge->bounds.origin.x = box.origin.x + padding_left
+                               + (CGFloat)content_width - text_width;
     } else {
-      badge->bounds.origin.x = box.origin.x;
+      badge->bounds.origin.x = box.origin.x + padding_left;
     }
   } else if (badge->align == SLOT_CENTER) {
-    badge->bounds.origin.x = box.origin.x
-                             + (CGFloat)((int)box_width - (int)text_width) / 2.f;
+    badge->bounds.origin.x = box.origin.x + padding_left
+                             + (CGFloat)((int)content_width - (int)text_width) / 2.f;
   } else if (badge->align == SLOT_RIGHT) {
-    badge->bounds.origin.x = box.origin.x
-                             + (int)box_width - (int)text_width;
+    badge->bounds.origin.x = box.origin.x + padding_left
+                             + (int)content_width - (int)text_width;
   } else {
-    badge->bounds.origin.x = box.origin.x;
+    badge->bounds.origin.x = box.origin.x + padding_left;
   }
   badge->bounds.origin.x += badge->text_x_offset;
 
@@ -341,6 +352,7 @@ void badge_destroy(struct badge* badge) {
 
   if (badge->string) free(badge->string);
   if (badge->line.line) CFRelease(badge->line.line);
+  if (badge->line.attributed_string) CFRelease(badge->line.attributed_string);
   badge_clear_pointers(badge);
 }
 
@@ -362,6 +374,8 @@ void badge_serialize(struct badge* badge, char* indent, FILE* rsp) {
   }
 
   char* escaped_string = escape_string(badge->string);
+  char* escaped_family = escape_string(badge->font.family);
+  char* escaped_style = escape_string(badge->font.style);
   fprintf(rsp, "%s\"value\": \"%s\",\n"
                "%s\"drawing\": \"%s\",\n"
                "%s\"color\": \"0x%x\",\n"
@@ -381,8 +395,9 @@ void badge_serialize(struct badge* badge, char* indent, FILE* rsp) {
                indent, badge->color.hex,
                indent, badge->x_offset,
                indent, badge->y_offset,
-               indent, badge->font.family, badge->font.style, badge->font.size,
-               indent, badge->has_const_width ? badge->custom_width : -1,
+               indent, escaped_family ? escaped_family : "(null)",
+               escaped_style ? escaped_style : "(null)", badge->font.size,
+               indent, badge->has_const_width ? (int)badge->custom_width : -1,
                indent, align,
                indent, badge_anchor_to_string(badge->anchor),
                indent,
@@ -392,6 +407,8 @@ void badge_serialize(struct badge* badge, char* indent, FILE* rsp) {
                indent);
 
   if (escaped_string) free(escaped_string);
+  if (escaped_family) free(escaped_family);
+  if (escaped_style) free(escaped_style);
 
   char* deeper_indent = indent_deeper(indent);
   background_serialize(&badge->background, deeper_indent, rsp, true);

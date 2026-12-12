@@ -4,6 +4,8 @@
 #include "mach.h"
 #include "text.h"
 #include "text_markup.h"
+#include "symbol.h"
+#include "ring.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -42,6 +44,19 @@ static CGColorRef explicit_colour(CFAttributedStringRef attr, CFIndex index) {
                                                     index,
                                                     kCTForegroundColorAttributeName,
                                                     NULL);
+}
+
+// Asserts that the run at index carries an explicit colour with the given
+// components; what names the run in the failure output.
+static void expect_explicit_rgb(CFAttributedStringRef attr, CFIndex index,
+                                CGFloat red, CGFloat green, CGFloat blue,
+                                const char* what) {
+  CGColorRef color = explicit_colour(attr, index);
+  expect(color != NULL, what);
+  if (!color) return;
+  const CGFloat* components = CGColorGetComponents(color);
+  expect(fabs(components[0] - red) < 0.01 && fabs(components[1] - green) < 0.01
+         && fabs(components[2] - blue) < 0.01, what);
 }
 
 // Copy family: each copy targets a destroyed/cleared dest, then both sides are
@@ -102,11 +117,13 @@ static void test_image_symbol(void) {
   struct image image = { 0 };
   image_init(&image);
   // image_load takes ownership of path (it frees it via res_path).
-  if (!image_load(&image, string_copy("sf.star.fill"), stderr)) {
-    // Variable symbol rendering unavailable on this system: nothing to check.
+  if (!symbol_variable_rendering_available()) {
+    // No variable rendering on this system: nothing to check.
     image_destroy(&image);
     return;
   }
+  expect(image_load(&image, string_copy("sf.star.fill"), stderr),
+         "symbol load succeeds");
 
   expect(image.symbol_name != NULL, "symbol load stores name");
   expect(image.image_ref != NULL, "symbol load creates image");
@@ -140,7 +157,209 @@ static void test_image_symbol(void) {
          && image.size.width == (float)CGImageGetWidth(image.image_ref),
          "reload keeps load-path sizing");
 
+  // NaN passes every comparison, so it must be clamped by the bit test or it
+  // reaches symbol_create_image.
+  char invalid_percentage[8] = "nan";
+  struct token invalid_percentage_property = { PROPERTY_PERCENTAGE,
+                                               strlen(PROPERTY_PERCENTAGE) };
+  image_parse_sub_domain(&image, stderr, invalid_percentage_property,
+                         invalid_percentage);
+  expect(image.symbol_percentage == 0.f, "non-finite percentage clamps");
+
   image_destroy(&image);
+}
+
+// icon.font.typographical_width is documented (README) and must reach the
+// font parser, whose subdomain entry is "typographical_width".
+static void test_font_typographical_width(void) {
+  struct text text = { 0 };
+  text_init(&text);
+
+  char property_text[] = "font.typographical_width";
+  struct token property = { property_text, strlen(property_text) };
+  // get_token reads one past the terminator, so keep the double-null layout
+  // production message buffers have.
+  char message[8] = "true";
+  expect(text_parse_sub_domain(&text, stderr, property, message),
+         "font.typographical_width parses");
+  expect(text.font.typographical_width, "typographical_width flag set");
+
+  text_destroy(&text);
+}
+
+// Image serialization round-trips symbol mode by name and emits the colour
+// and rotation state it used to drop.
+static void test_image_serialize(void) {
+  struct image image = { 0 };
+  image_init(&image);
+  image.symbol_name = string_copy("star.fill");
+  image.symbol_mode = IMAGE_SYMBOL_MODE_DRAW;
+  image.symbol_color = 0xff00ff00;
+  image.has_symbol_color = true;
+  image.rotation = 45.f;
+
+  FILE* stream = tmpfile();
+  expect(stream != NULL, "tmpfile opens");
+  if (stream) {
+    image_serialize(&image, "", stream);
+    fflush(stream);
+    long size = ftell(stream);
+    rewind(stream);
+    char* buffer = calloc((size_t)size + 1, 1);
+    expect(buffer != NULL, "serialize buffer alloc");
+    if (buffer) {
+      expect(fread(buffer, 1, (size_t)size, stream) == (size_t)size,
+             "serialize read back");
+      expect(strstr(buffer, "\"symbol_name\"") == NULL,
+             "symbol name not serialized (path carries it)");
+      expect(strstr(buffer, "\"symbol_mode\": \"draw\"") != NULL,
+             "symbol mode serialized by name");
+      expect(strstr(buffer, "\"symbol_color\": \"0xff00ff00\"") != NULL,
+             "symbol color serialized");
+      expect(strstr(buffer, "\"rotation\": 45.0") != NULL,
+             "rotation serialized");
+      free(buffer);
+    }
+    fclose(stream);
+  }
+
+  struct image parsed = { 0 };
+  image_init(&parsed);
+  // get_token reads one past the terminator, so keep the double-null layout
+  // production message buffers have.
+  char mode_message[8] = "draw";
+  struct token mode_property = { PROPERTY_SYMBOL_MODE,
+                                 strlen(PROPERTY_SYMBOL_MODE) };
+  image_parse_sub_domain(&parsed, stderr, mode_property, mode_message);
+  expect(parsed.symbol_mode == IMAGE_SYMBOL_MODE_DRAW,
+         "serialized mode name parses back");
+
+  char invalid_mode_message[8] = "bogus";
+  struct token invalid_mode_property = { PROPERTY_SYMBOL_MODE,
+                                         strlen(PROPERTY_SYMBOL_MODE) };
+  image_parse_sub_domain(&parsed, stderr, invalid_mode_property,
+                         invalid_mode_message);
+  expect(parsed.symbol_mode == IMAGE_SYMBOL_MODE_DRAW,
+         "unknown mode keeps the old value");
+
+  char color_message[16] = "0xff00ff00";
+  struct token color_property = { PROPERTY_SYMBOL_COLOR,
+                                  strlen(PROPERTY_SYMBOL_COLOR) };
+  image_parse_sub_domain(&parsed, stderr, color_property, color_message);
+  expect(parsed.has_symbol_color && parsed.symbol_color == 0xff00ff00,
+         "serialized symbol colour parses back");
+
+  char rotation_message[8] = "45";
+  struct token rotation_property = { PROPERTY_ROTATION,
+                                     strlen(PROPERTY_ROTATION) };
+  image_parse_sub_domain(&parsed, stderr, rotation_property,
+                         rotation_message);
+  expect(parsed.rotation == 45.f, "serialized rotation parses back");
+  image_destroy(&parsed);
+  image_destroy(&image);
+}
+
+// Media artwork draws through image->link, a borrowed pointer to
+// g_bar_manager.current_artwork: text_copy must keep it, or clones stay blank.
+static void test_copy_keeps_image_link(void) {
+  struct image artwork = { 0 };
+  image_init(&artwork);
+
+  struct text source = { 0 };
+  struct text target = { 0 };
+  text_init(&source);
+  text_init(&target);
+  text_destroy(&target);
+
+  source.background.image.link = &artwork;
+  text_copy(&target, &source);
+  expect(target.background.image.link == &artwork,
+         "text_copy keeps the borrowed image link");
+
+  text_destroy(&source);
+  text_destroy(&target);
+  image_destroy(&artwork);
+}
+
+// max_chars truncates the raw string, so it cannot work with markup escapes;
+// the combination is rejected at parse time instead of silently ignored.
+static void test_max_chars_markup_conflict(void) {
+  struct text text = { 0 };
+  text_init(&text);
+
+  char markup_message[8] = "true";
+  struct token markup_property = { PROPERTY_MARKUP, strlen(PROPERTY_MARKUP) };
+  expect(text_parse_sub_domain(&text, stderr, markup_property, markup_message),
+         "markup enables");
+
+  char max_chars_message[8] = "5";
+  struct token max_chars_property = { PROPERTY_MAX_CHARS,
+                                      strlen(PROPERTY_MAX_CHARS) };
+  expect(!text_parse_sub_domain(&text, stderr, max_chars_property,
+                                max_chars_message),
+         "max_chars rejected while markup is on");
+  expect(text.max_chars == 0, "max_chars unchanged after rejection");
+  text_destroy(&text);
+
+  struct text reverse = { 0 };
+  text_init(&reverse);
+  char reverse_max_chars[8] = "5";
+  expect(text_parse_sub_domain(&reverse, stderr, max_chars_property,
+                               reverse_max_chars),
+         "max_chars enables without markup");
+  char reverse_markup[8] = "true";
+  expect(!text_parse_sub_domain(&reverse, stderr, markup_property,
+                                reverse_markup),
+         "markup rejected while max_chars is on");
+  expect(!reverse.markup, "markup stays off after rejection");
+  text_destroy(&reverse);
+}
+
+// A zero slider width makes a drag divide by zero, and casting the inf/NaN
+// result to uint32_t is undefined: the setter rejects it, setup clamps it,
+// and the lookup stays defined even if a width of zero slips through.
+static void test_slider_width_guard(void) {
+  struct slider slider = { 0 };
+  slider_init(&slider);
+  expect(slider_get_length(&slider) == 100, "slider_init keeps its default width");
+
+  char width_message[8] = "0";
+  struct token width_property = { PROPERTY_WIDTH, strlen(PROPERTY_WIDTH) };
+  slider_parse_sub_domain(&slider, stderr, width_property, width_message);
+  expect(slider_get_length(&slider) == 100, "zero width rejected by setter");
+
+  char negative_width[8] = "-5";
+  slider_parse_sub_domain(&slider, stderr, width_property, negative_width);
+  expect(slider_get_length(&slider) == 100,
+         "negative width rejected, not wrapped");
+
+  slider_setup(&slider, 0);
+  expect(slider_get_length(&slider) == 1, "setup clamps zero width");
+
+  slider.background.bounds.size.width = 0;
+  expect(slider_get_percentage_for_point(&slider, CGPointMake(50, 0)) == 0,
+         "zero-width drag lookup is defined");
+
+  slider_destroy(&slider);
+}
+
+// The marker END angle must be the drawn arc endpoint: default start_angle
+// 270 with a quarter span lands right-middle clockwise, left-middle counter.
+static void test_ring_arc_angle(void) {
+  struct ring ring = { 0 };
+  ring.start_angle = 270.f;
+
+  ring.clockwise = true;
+  float clockwise_end = ring_arc_angle(&ring, 0.25f);
+  expect(fabsf(cosf(clockwise_end) - 1.f) < 1e-4f
+         && fabsf(sinf(clockwise_end)) < 1e-4f,
+         "clockwise quarter arc ends at right");
+
+  ring.clockwise = false;
+  float counterclockwise_end = ring_arc_angle(&ring, 0.25f);
+  expect(fabsf(cosf(counterclockwise_end) + 1.f) < 1e-4f
+         && fabsf(sinf(counterclockwise_end)) < 1e-4f,
+         "counterclockwise quarter arc ends at left");
 }
 
 int main(void) {
@@ -179,14 +398,8 @@ int main(void) {
     markup_attr_string("\x1b[38;2;255;0;0mred\x1b[0mplain");
   expect(red_attr != NULL, "red attributed string built");
   if (red_attr) {
-    CGColorRef red = explicit_colour(red_attr, 0);
     expect(CFAttributedStringGetLength(red_attr) == 8, "red markup length");
-    expect(red != NULL, "red run has explicit colour");
-    if (red) {
-      const CGFloat* comps = CGColorGetComponents(red);
-      expect(fabs(comps[0] - 1.0) < 0.01 && fabs(comps[1]) < 0.01
-             && fabs(comps[2]) < 0.01, "red run colour components");
-    }
+    expect_explicit_rgb(red_attr, 0, 1, 0, 0, "red run colour");
     expect(!has_context_colour(red_attr, 0), "red run is not context colour");
     expect(explicit_colour(red_attr, 5) == NULL,
            "plain after reset has no baked colour");
@@ -201,14 +414,8 @@ int main(void) {
     markup_attr_string("\x1b[38;2;255;0;0mR\x1b[1mX\x1b[0mY");
   expect(persist_attr != NULL, "persist attributed string built");
   if (persist_attr) {
-    CGColorRef rx = explicit_colour(persist_attr, 1);
     expect(CFAttributedStringGetLength(persist_attr) == 3, "persist markup length");
-    expect(rx != NULL, "run after ESC[1m keeps explicit colour");
-    if (rx) {
-      const CGFloat* comps = CGColorGetComponents(rx);
-      expect(fabs(comps[0] - 1.0) < 0.01 && fabs(comps[1]) < 0.01
-             && fabs(comps[2]) < 0.01, "run after ESC[1m is still red");
-    }
+    expect_explicit_rgb(persist_attr, 1, 1, 0, 0, "run after ESC[1m is still red");
     expect(!has_context_colour(persist_attr, 1), "run after ESC[1m is not context colour");
     expect(explicit_colour(persist_attr, 2) == NULL,
            "run after ESC[0m has no baked colour");
@@ -222,14 +429,8 @@ int main(void) {
     markup_attr_string("\x1b[38;2;255;0;0;1mZ");
   expect(combined_attr != NULL, "combined attributed string built");
   if (combined_attr) {
-    CGColorRef combined = explicit_colour(combined_attr, 0);
     expect(CFAttributedStringGetLength(combined_attr) == 1, "combined markup length");
-    expect(combined != NULL, "combined run has explicit colour");
-    if (combined) {
-      const CGFloat* comps = CGColorGetComponents(combined);
-      expect(fabs(comps[0] - 1.0) < 0.01 && fabs(comps[1]) < 0.01
-             && fabs(comps[2]) < 0.01, "combined run is red");
-    }
+    expect_explicit_rgb(combined_attr, 0, 1, 0, 0, "combined run is red");
     CFRelease(combined_attr);
   }
 
@@ -237,14 +438,8 @@ int main(void) {
     markup_attr_string("\x1b[1;38;2;255;0;0mZ");
   expect(bold_first_attr != NULL, "bold-first attributed string built");
   if (bold_first_attr) {
-    CGColorRef bold_first = explicit_colour(bold_first_attr, 0);
     expect(CFAttributedStringGetLength(bold_first_attr) == 1, "bold-first markup length");
-    expect(bold_first != NULL, "bold-first run has explicit colour");
-    if (bold_first) {
-      const CGFloat* comps = CGColorGetComponents(bold_first);
-      expect(fabs(comps[0] - 1.0) < 0.01 && fabs(comps[1]) < 0.01
-             && fabs(comps[2]) < 0.01, "bold-first run is red");
-    }
+    expect_explicit_rgb(bold_first_attr, 0, 1, 0, 0, "bold-first run is red");
     CFRelease(bold_first_attr);
   }
 
@@ -253,14 +448,8 @@ int main(void) {
     markup_attr_string("\x1b[38;2;300;0;0mC");
   expect(clamp_attr != NULL, "clamp attributed string built");
   if (clamp_attr) {
-    CGColorRef clamped = explicit_colour(clamp_attr, 0);
     expect(CFAttributedStringGetLength(clamp_attr) == 1, "clamp markup length");
-    expect(clamped != NULL, "clamp run has explicit colour");
-    if (clamped) {
-      const CGFloat* comps = CGColorGetComponents(clamped);
-      expect(fabs(comps[0] - 1.0) < 0.01 && fabs(comps[1]) < 0.01
-             && fabs(comps[2]) < 0.01, "300 clamps to 255");
-    }
+    expect_explicit_rgb(clamp_attr, 0, 1, 0, 0, "300 clamps to 255");
     CFRelease(clamp_attr);
   }
 
@@ -269,13 +458,8 @@ int main(void) {
     markup_attr_string("\x1b[38;2;300;400;500mW");
   expect(clamp_all_attr != NULL, "clamp-all attributed string built");
   if (clamp_all_attr) {
-    CGColorRef clamped_all = explicit_colour(clamp_all_attr, 0);
-    expect(clamped_all != NULL, "clamp-all run has explicit colour");
-    if (clamped_all) {
-      const CGFloat* comps = CGColorGetComponents(clamped_all);
-      expect(fabs(comps[0] - 1.0) < 0.01 && fabs(comps[1] - 1.0) < 0.01
-             && fabs(comps[2] - 1.0) < 0.01, "300/400/500 all clamp to 255");
-    }
+    expect_explicit_rgb(clamp_all_attr, 0, 1, 1, 1,
+                        "300/400/500 all clamp to 255");
     CFRelease(clamp_all_attr);
   }
 
@@ -289,14 +473,9 @@ int main(void) {
   CFAttributedStringRef many_runs_attr = markup_attr_string(many_runs);
   expect(many_runs_attr != NULL, "many-runs attributed string built");
   if (many_runs_attr) {
-    CGColorRef last = explicit_colour(many_runs_attr, 129);
     expect(CFAttributedStringGetLength(many_runs_attr) == 130, "many-runs length");
-    expect(last != NULL, "run 129 has explicit colour");
-    if (last) {
-      const CGFloat* comps = CGColorGetComponents(last);
-      expect(fabs(comps[0]) < 0.01 && fabs(comps[1] - 1.0) < 0.01
-             && fabs(comps[2]) < 0.01, "run 129 is green not frozen at cap");
-    }
+    expect_explicit_rgb(many_runs_attr, 129, 0, 1, 0,
+                        "run 129 is green not frozen at cap");
     CFRelease(many_runs_attr);
   }
 
@@ -340,14 +519,8 @@ int main(void) {
     markup_attr_string("\x1b[38;2;255;0;0mA\x1b[48;2;0;0;0mB");
   expect(bg_attr != NULL, "background-skip attributed string built");
   if (bg_attr) {
-    CGColorRef bg_red = explicit_colour(bg_attr, 1);
     expect(CFAttributedStringGetLength(bg_attr) == 2, "background-skip markup length");
-    expect(bg_red != NULL, "run after ESC[48;2m keeps explicit colour");
-    if (bg_red) {
-      const CGFloat* comps = CGColorGetComponents(bg_red);
-      expect(fabs(comps[0] - 1.0) < 0.01 && fabs(comps[1]) < 0.01
-             && fabs(comps[2]) < 0.01, "run after ESC[48;2m is still red");
-    }
+    expect_explicit_rgb(bg_attr, 1, 1, 0, 0, "run after ESC[48;2m is still red");
     expect(!has_context_colour(bg_attr, 1), "run after ESC[48;2m is not context colour");
     CFRelease(bg_attr);
   }
@@ -385,6 +558,12 @@ int main(void) {
 
   test_copy_family();
   test_image_symbol();
+  test_font_typographical_width();
+  test_image_serialize();
+  test_copy_keeps_image_link();
+  test_max_chars_markup_conflict();
+  test_slider_width_guard();
+  test_ring_arc_angle();
 
   printf("plain=%.2f markup=%.2f %s\n", plain_width, markup_width,
          failures ? "FAIL" : "PASS markup");

@@ -3,6 +3,8 @@
 #include "animation.h"
 
 static bool slider_set_width(struct slider* slider, uint32_t width) {
+  // The drag position is divided by this width; zero is never valid.
+  if (width == 0) return false;
   if (width == slider->background.bounds.size.width) return false;
   slider->background.bounds.size.width = width;
   return true;
@@ -21,10 +23,13 @@ static bool slider_set_percentage(struct slider* slider, uint32_t percentage) {
 }
 
 uint32_t slider_get_percentage_for_point(struct slider* slider, CGPoint point) {
+  float width = slider->background.bounds.size.width;
+  // A zero width makes this inf/NaN, and casting that to uint32_t is
+  // undefined; there is no meaningful percentage without a width.
+  if (width <= 0.f) return 0;
   float delta = point.x - slider->background.bounds.origin.x;
   if (delta < 0) delta = 0;
-  uint32_t percentage = delta / slider->background.bounds.size.width * 100.f
-                        + 0.5f;
+  uint32_t percentage = delta / width * 100.f + 0.5f;
 
   return min(percentage, 100);
 }
@@ -41,13 +46,14 @@ bool slider_handle_drag(struct slider* slider, CGPoint point) {
 
 void slider_init(struct slider* slider) {
   slider->percentage = 0;
-  slider->background.bounds.size.width = 100;
   slider->is_dragged = false;
 
   slider->foreground_color = 0xff0000ff;
   text_init(&slider->knob);
   background_init(&slider->background);
   background_init(&slider->foreground);
+  // After background_init: it zeroes the bounds this default lives in.
+  slider->background.bounds.size.width = 100;
   background_set_color(&slider->background, 0xff000000);
   background_set_color(&slider->foreground, slider->foreground_color);
 }
@@ -55,6 +61,8 @@ void slider_init(struct slider* slider) {
 // Precondition: dest must already be destroyed/cleared (see bar_item_inherit_from_item); slider_copy does not free dest contents, matching text_copy/badge_copy.
 void slider_copy(struct slider* slider, struct slider* source) {
   if (slider == source) return;
+  *slider = *source;
+  slider_clear_pointers(slider);
   background_copy(&slider->background, &source->background);
   background_copy(&slider->foreground, &source->foreground);
   text_copy(&slider->knob, &source->knob);
@@ -67,7 +75,9 @@ void slider_clear_pointers(struct slider* slider) {
 }
 
 void slider_setup(struct slider* slider, uint32_t width) {
-  slider->background.bounds.size.width = width;
+  // The add-message path already rejects zero; clamp any other caller so a
+  // drag can never divide by zero.
+  slider->background.bounds.size.width = width > 0 ? width : 1;
   background_set_enabled(&slider->background, true);
   background_set_enabled(&slider->foreground, true);
 }
@@ -203,11 +213,14 @@ bool slider_parse_sub_domain(struct slider* slider, FILE* rsp, struct token prop
   }
   else if (token_equals(property, PROPERTY_WIDTH)) {
     struct token token = get_token(&message);
-    if (!slider->is_dragged) {
+    int width = token_to_int(token);
+    if (width <= 0) {
+      respond(rsp, "[!] Slider: width must be positive\n");
+    } else if (!slider->is_dragged) {
       ANIMATE(slider_set_width,
               slider,
               slider->background.bounds.size.width,
-              token_to_uint32t(token)              );
+              (uint32_t)width                     );
     }
   }
   else if (token_equals(property, SUB_DOMAIN_KNOB)) {

@@ -150,6 +150,10 @@ void font_create_ctfont(struct font* font) {
 }
 
 void font_init(struct font* font) {
+  // font_create_ctfont reads these, so they cannot rely on a zeroed caller.
+  font->ct_font = NULL;
+  font->font_changed = false;
+  font->features = NULL;
   font->size = 14.f;
   font->style = string_copy("Bold");
   font->family = string_copy("Hack Nerd Font");
@@ -184,6 +188,7 @@ bool font_set_family(struct font* font, char* family, bool forced) {
 }
 
 bool font_set_size(struct font* font, float size) {
+  if (!float_is_finite(size) || !(size > 0.f)) return false;
   if (font->size == size) return false;
 
   font->size = size;
@@ -281,7 +286,7 @@ bool font_parse_sub_domain(struct font* font, FILE* rsp, struct token property, 
   } else if (token_equals(property, PROPERTY_FONT_FEATURES)) {
     struct token token = get_token(&message);
     needs_refresh = font_set_features(font, token_to_string(token));
-  } else if (token_equals(property, PROPERTY_FONT_TYPOGRAPHICAL_WIDTH)) {
+  } else if (token_equals(property, ARGUMENT_TYPOGRAPHICAL_WIDTH)) {
     struct token token = get_token(&message);
     needs_refresh = font_set_typographical_width(font, evaluate_boolean_state(token, font->typographical_width));
   } else {

@@ -10,17 +10,23 @@
 #define RING_CAP_SQUARE 's'
 #define RING_MARKER_PLACEMENT_START  's'
 #define RING_MARKER_PLACEMENT_CENTER 'c'
+#define RING_MARKER_PLACEMENT_END    'e'
 
 static const float ring_full_circle = 2.f * M_PI;
 
 static float ring_clamp_value(float value) {
-  // Bit-level NaN/infinity test: isfinite may fold under -ffast-math.
-  uint32_t bits;
-  memcpy(&bits, &value, sizeof bits);
-  if ((bits & 0x7fffffffu) >= 0x7f800000u) return 0.f;
+  if (!float_is_finite(value)) return 0.f;
   if (value < 0.f) return 0.f;
   if (value > 1.f) return 1.f;
   return value;
+}
+
+// Draw endpoint angle for a span fraction: the one place the start-angle
+// convention and clockwise sign live, shared by arc drawing and markers.
+float ring_arc_angle(struct ring* ring, float span) {
+  float start = -ring->start_angle * deg_to_rad;
+  return ring->clockwise ? start - span * ring_full_circle
+                         : start + span * ring_full_circle;
 }
 
 static const char* ring_bool_string(bool value) {
@@ -47,6 +53,7 @@ static CGLineCap ring_line_cap(char cap) {
 
 static const char* ring_marker_position_string(char marker_position) {
   switch (marker_position) {
+    case RING_MARKER_PLACEMENT_END: return "end";
     case RING_MARKER_PLACEMENT_CENTER: return "center";
     case RING_MARKER_PLACEMENT_START:
     default: return "start";
@@ -57,6 +64,7 @@ static char ring_marker_position_from_token(struct token token) {
   if (token_equals(token, "start")) return RING_MARKER_PLACEMENT_START;
   if (token_equals(token, "center") || token_equals(token, "centre"))
     return RING_MARKER_PLACEMENT_CENTER;
+  if (token_equals(token, "end")) return RING_MARKER_PLACEMENT_END;
 
   return 0;
 }
@@ -94,7 +102,7 @@ static bool ring_set_width(struct ring* ring, int width) {
 }
 
 static bool ring_set_line_width(struct ring* ring, float line_width) {
-  if (line_width <= 0.f) return false;
+  if (!float_is_finite(line_width) || !(line_width > 0.f)) return false;
 
   float target_line_width = min(line_width, (float)ring->width);
   if (ring->line_width == target_line_width) return false;
@@ -103,6 +111,7 @@ static bool ring_set_line_width(struct ring* ring, float line_width) {
 }
 
 static bool ring_set_start_angle(struct ring* ring, float start_angle) {
+  if (!float_is_finite(start_angle)) return false;
   if (ring->start_angle == start_angle) return false;
   ring->start_angle = start_angle;
   return true;
@@ -216,13 +225,14 @@ void ring_calculate_bounds(struct ring* ring, uint32_t x, uint32_t y) {
   if (ring->marker_position == RING_MARKER_PLACEMENT_CENTER) {
     marker_center = center;
   } else {
-    float angle = -ring->start_angle * deg_to_rad;
+    float span = ring->marker_position == RING_MARKER_PLACEMENT_END
+                 ? ring_clamp_value(ring->value) : 0.f;
+    float angle = ring_arc_angle(ring, span);
     marker_center = CGPointMake(center.x + cosf(angle) * radius,
                                 center.y + sinf(angle) * radius);
   }
 
   float marker_width = text_get_length(&ring->marker, false);
-  if (marker_width < 0.f) marker_width = 0.f;
 
   text_calculate_bounds_f(&ring->marker,
                           marker_center.x - marker_width / 2.f,
@@ -232,61 +242,49 @@ void ring_calculate_bounds(struct ring* ring, uint32_t x, uint32_t y) {
 void ring_draw(struct ring* ring, CGContextRef context) {
   if (!ring->enabled || ring->width == 0) return;
 
-  bool draws_arc = ring->line_width > 0.f
+  float line_width = min(ring->line_width, (float)ring->width);
+  bool draws_arc = line_width > 0.f
                    && (ring->track_color.a > 0.f
                        || (ring->color.a > 0.f && ring->value > 0.f));
-  if (!draws_arc) {
-    text_draw(&ring->marker, context);
-    if (ring->marker.drawing) badge_draw(&ring->marker.badge, context);
-    badge_draw(&ring->badge, context);
-    return;
+  if (draws_arc) {
+    // width > 0 and line_width <= width, so the radius never goes negative.
+    float radius = ((float)ring->width - line_width) / 2.f;
+
+    CGPoint center = CGPointMake(ring->bounds.origin.x + ring->bounds.size.width / 2.f,
+                                 ring->bounds.origin.y + ring->bounds.size.height / 2.f);
+
+    float start = ring_arc_angle(ring, 0.f);
+    bool cg_clockwise = ring->clockwise;
+
+    CGContextSaveGState(context);
+    CGContextSetLineWidth(context, line_width);
+    CGContextSetLineCap(context, ring_line_cap(ring->cap));
+
+    if (ring->track_color.a > 0.f) {
+      float end = ring_arc_angle(ring, 1.f);
+      CGContextSetRGBStrokeColor(context,
+                                 ring->track_color.r,
+                                 ring->track_color.g,
+                                 ring->track_color.b,
+                                 ring->track_color.a);
+      CGContextAddArc(context, center.x, center.y, radius, start, end, cg_clockwise);
+      CGContextStrokePath(context);
+    }
+
+    if (ring->color.a > 0.f && ring->value > 0.f) {
+      float end = ring_arc_angle(ring, ring_clamp_value(ring->value));
+      CGContextSetRGBStrokeColor(context,
+                                 ring->color.r,
+                                 ring->color.g,
+                                 ring->color.b,
+                                 ring->color.a);
+      CGContextAddArc(context, center.x, center.y, radius, start, end, cg_clockwise);
+      CGContextStrokePath(context);
+    }
+
+    CGContextRestoreGState(context);
   }
 
-  float line_width = min(ring->line_width, (float)ring->width);
-  if (line_width <= 0.f) {
-    text_draw(&ring->marker, context);
-    if (ring->marker.drawing) badge_draw(&ring->marker.badge, context);
-    badge_draw(&ring->badge, context);
-    return;
-  }
-
-  float radius = ((float)ring->width - line_width) / 2.f;
-  if (radius < 0.f) return;
-
-  CGPoint center = CGPointMake(ring->bounds.origin.x + ring->bounds.size.width / 2.f,
-                               ring->bounds.origin.y + ring->bounds.size.height / 2.f);
-
-  float start = -ring->start_angle * deg_to_rad;
-  bool cg_clockwise = ring->clockwise;
-
-  CGContextSaveGState(context);
-  CGContextSetLineWidth(context, line_width);
-  CGContextSetLineCap(context, ring_line_cap(ring->cap));
-
-  if (ring->track_color.a > 0.f) {
-    float end = start + (ring->clockwise ? -ring_full_circle : ring_full_circle);
-    CGContextSetRGBStrokeColor(context,
-                               ring->track_color.r,
-                               ring->track_color.g,
-                               ring->track_color.b,
-                               ring->track_color.a);
-    CGContextAddArc(context, center.x, center.y, radius, start, end, cg_clockwise);
-    CGContextStrokePath(context);
-  }
-
-  if (ring->color.a > 0.f && ring->value > 0.f) {
-    float delta = ring_clamp_value(ring->value) * ring_full_circle;
-    float end = start + (ring->clockwise ? -delta : delta);
-    CGContextSetRGBStrokeColor(context,
-                               ring->color.r,
-                               ring->color.g,
-                               ring->color.b,
-                               ring->color.a);
-    CGContextAddArc(context, center.x, center.y, radius, start, end, cg_clockwise);
-    CGContextStrokePath(context);
-  }
-
-  CGContextRestoreGState(context);
   text_draw(&ring->marker, context);
   if (ring->marker.drawing) badge_draw(&ring->marker.badge, context);
   badge_draw(&ring->badge, context);

@@ -20,7 +20,6 @@ CGImageRef symbol_create_image(const char* name,
                                uint32_t color,
                                bool has_color) {
   if (!name) return NULL;
-  if (!symbol_variable_rendering_available()) return NULL;
 
   if (value < 0.0) value = 0.0;
   if (value > 1.0) value = 1.0;
@@ -31,9 +30,19 @@ CGImageRef symbol_create_image(const char* name,
 
     NSImage* image = nil;
     if (@available(macOS 13.0, *)) {
-      image = [NSImage imageWithSystemSymbolName:ns_name
-                                   variableValue:value
-                          accessibilityDescription:nil];
+      if (symbol_variable_rendering_available()) {
+        image = [NSImage imageWithSystemSymbolName:ns_name
+                                     variableValue:value
+                            accessibilityDescription:nil];
+      }
+    }
+    // Variable rendering needs macOS 13; below that the default weight still
+    // draws (README promise), through the macOS 11 selector.
+    if (@available(macOS 11.0, *)) {
+      if (!image) {
+        image = [NSImage imageWithSystemSymbolName:ns_name
+                              accessibilityDescription:nil];
+      }
     }
     if (!image) return NULL;
 

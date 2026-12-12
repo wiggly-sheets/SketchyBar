@@ -9,6 +9,13 @@ struct markup_run {
   CFIndex offset;
 };
 
+const unsigned char* text_markup_sgr_escape_end(const unsigned char* p) {
+  if (!p || p[0] != 0x1b || p[1] != '[') return NULL;
+  const unsigned char* q = p + 2;
+  while ((*q >= '0' && *q <= '9') || *q == ';') q++;
+  return *q == 'm' ? q + 1 : NULL;
+}
+
 CFAttributedStringRef text_markup_create_attributed_string(struct text* text) {
   CFMutableStringRef string = CFStringCreateMutable(NULL, 0);
   int run_capacity = TEXT_MARKUP_INITIAL_RUNS;
@@ -27,6 +34,7 @@ CFAttributedStringRef text_markup_create_attributed_string(struct text* text) {
   const unsigned char* p = (const unsigned char*)text->string;
   while (*p) {
     if (p[0] == 0x1b && p[1] == '[') {
+      const unsigned char* escape_end = text_markup_sgr_escape_end(p);
       const unsigned char* q = p + 2;
       int params[32];
       int nparams = 0;
@@ -45,9 +53,9 @@ CFAttributedStringRef text_markup_create_attributed_string(struct text* text) {
         else break;
       }
 
-      if (*q == 'm') {
+      if (escape_end && *q == 'm') {
         if (overflow) {
-          p = (const unsigned char*)(q + 1);
+          p = escape_end;
           continue;
         }
         if (nparams == 0) {
@@ -102,7 +110,7 @@ CFAttributedStringRef text_markup_create_attributed_string(struct text* text) {
                                                  CFStringGetLength(string) };
           run_count++;
         }
-        p = (const unsigned char*)(q + 1);
+        p = escape_end;
         continue;
       }
     }

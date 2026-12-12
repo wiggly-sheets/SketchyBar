@@ -31,6 +31,7 @@ void ring_copy(struct ring* ring, struct ring* source);
 void ring_setup(struct ring* ring, uint32_t width);
 uint32_t ring_get_length(struct ring* ring);
 uint32_t ring_get_height(struct ring* ring);
+float ring_arc_angle(struct ring* ring, float span);
 void ring_calculate_bounds(struct ring* ring, uint32_t x, uint32_t y);
 void ring_draw(struct ring* ring, CGContextRef context);
 void ring_serialize(struct ring* ring, char* indent, FILE* rsp);

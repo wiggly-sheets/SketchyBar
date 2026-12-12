@@ -38,6 +38,8 @@ static CFAttributedStringRef text_line_attributed_string(struct font* font, char
 bool text_line_prepare(struct text_line* line, struct font* font, const char* string) {
   if (line->line) CFRelease(line->line);
   line->line = NULL;
+  if (line->attributed_string) CFRelease(line->attributed_string);
+  line->attributed_string = NULL;
   line->ascent = 0;
   line->descent = 0;
 
@@ -45,9 +47,26 @@ bool text_line_prepare(struct text_line* line, struct font* font, const char* st
     text_line_attributed_string(font, (char*)string);
   if (!attr_string) return false;
 
+  // Keep the rendered string with the line; measurement counts leading
+  // spaces from it rather than from the source text.
+  line->attributed_string = attr_string;
   line->line = CTLineCreateWithAttributedString(attr_string);
-  CFRelease(attr_string);
-  return line->line != NULL;
+  if (!line->line) {
+    CFRelease(line->attributed_string);
+    line->attributed_string = NULL;
+    return false;
+  }
+  return true;
+}
+
+static CFIndex text_line_leading_spaces(struct text_line* line) {
+  if (!line || !line->attributed_string) return 0;
+  CFStringRef string = CFAttributedStringGetString(line->attributed_string);
+  CFIndex length = CFStringGetLength(string);
+  CFIndex leading = 0;
+  while (leading < length && CFStringGetCharacterAtIndex(string, leading) == ' ')
+    leading++;
+  return leading;
 }
 
 void text_line_measure(struct text_line* line,
@@ -77,11 +96,13 @@ void text_line_measure(struct text_line* line,
 
   // Glyph path bounds ignore leading whitespace, but CTLineDraw still
   // advances past it, so count it to keep the label from being clipped.
-  // Typographic advance already includes it; markup offsets are not
-  // string offsets, so callers pass count_leading_spaces=false there.
-  if (count_leading_spaces && !font->typographical_width && *width > 0 && string) {
-    CFIndex leading = 0;
-    while (string[leading] == ' ') leading++;
+  // Typographic advance already includes it. Count from the rendered line
+  // itself, not the source string: a malformed-UTF-8 source is drawn as the
+  // warning string, whose leading spaces are none.
+  if (count_leading_spaces && !font->typographical_width && *width > 0) {
+    CFIndex leading = text_line_leading_spaces(line);
+    CFIndex line_length = line->line ? CTLineGetStringRange(line->line).length : 0;
+    if (leading > line_length) leading = line_length;
     if (leading > 0) {
       *width += (uint32_t)(CTLineGetOffsetForStringIndex(line->line,
                                                          leading,
@@ -89,12 +110,51 @@ void text_line_measure(struct text_line* line,
                            + 0.5);
     }
   }
+  (void)string;
+}
+
+// Leading rendered-space count for the markup line: complete SGR escapes
+// are skipped, so spaces inside them never count; a malformed escape is
+// literal text in the rendered line, so its scan stops there.
+static CFIndex text_markup_leading_spaces(struct text* text) {
+  const unsigned char* p = (const unsigned char*)text->string;
+  CFIndex spaces = 0;
+  while (*p == ' ' || (p[0] == 0x1b && p[1] == '[')) {
+    if (*p == ' ') {
+      spaces++;
+      p++;
+      continue;
+    }
+    const unsigned char* escape_end = text_markup_sgr_escape_end(p);
+    if (!escape_end) break;
+    p = escape_end;
+  }
+  return spaces;
 }
 
 // Shared tail of both prepare paths: the line must already be set on text.
 static void text_compute_metrics(struct text* text) {
+  CFIndex leading_spaces = text->markup
+                           ? text_markup_leading_spaces(text) : 0;
   text_line_measure(&text->line, &text->font, &text->bounds, &text->width,
                     &text->advance, text->string, !text->markup);
+
+  // Markup string offsets are not rendered offsets, so the plain leading-space
+  // compensation in text_line_measure cannot run here; use the rendered count,
+  // clamped to the actual line length.
+  if (text->line.line) {
+    CFIndex line_length = CTLineGetStringRange(text->line.line).length;
+    if (leading_spaces > line_length) leading_spaces = line_length;
+  } else {
+    leading_spaces = 0;
+  }
+  if (leading_spaces > 0 && !text->font.typographical_width
+      && text->width > 0.f) {
+    text->width += (uint32_t)(CTLineGetOffsetForStringIndex(text->line.line,
+                                                           leading_spaces,
+                                                           NULL)
+                              + 0.5);
+  }
 }
 
 static void text_calculate_truncated_width(struct text* text) {
@@ -128,7 +188,7 @@ static void text_calculate_truncated_width(struct text* text) {
 
   // Same measurement policy as the full line: typographical_width and
   // leading-space compensation apply to the truncated copy too.
-  struct text_line measured = { line, 0, 0 };
+  struct text_line measured = { line, attr_string, 0, 0 };
   CGRect bounds;
   float width;
   float advance;
@@ -142,6 +202,14 @@ static void text_calculate_truncated_width(struct text* text) {
   CFRelease(string);
 }
 
+static void text_reset_line_geometry(struct text* text) {
+  text->line.ascent = 0;
+  text->line.descent = 0;
+  text->bounds = CGRectZero;
+  text->width = 0.f;
+  text->advance = 0.f;
+}
+
 static void text_prepare_line(struct text* text) {
   if (text->font.font_changed) {
     font_create_ctfont(&text->font);
@@ -152,30 +220,24 @@ static void text_prepare_line(struct text* text) {
     CFAttributedStringRef attr_string =
       text_markup_create_attributed_string(text);
     if (!attr_string) {
-      text->line.ascent = 0;
-      text->line.descent = 0;
-      text->bounds = CGRectZero;
-      text->width = 0.f;
-      text->advance = 0.f;
+      text_reset_line_geometry(text);
       return;
     }
 
+    // Keep the baked runs for the shadow pass; text_destroy_line releases it.
+    if (text->line_attributed) CFRelease(text->line_attributed);
+    text->line_attributed = attr_string;
     text->line.line = CTLineCreateWithAttributedString(attr_string);
-    CFRelease(attr_string);
 
     if (!text->line.line) {
-      text->line.ascent = 0;
-      text->line.descent = 0;
-      text->bounds = CGRectZero;
-      text->width = 0.f;
-      text->advance = 0.f;
+      CFRelease(text->line_attributed);
+      text->line_attributed = NULL;
+      text_reset_line_geometry(text);
       return;
     }
   } else if (!text_line_prepare(&text->line, &text->font, text->string)) {
-    // Helper already zeroed ascent/descent; mirror its failure state here.
-    text->bounds = CGRectZero;
-    text->width = 0.f;
-    text->advance = 0.f;
+    // Helper already zeroed ascent/descent.
+    text_reset_line_geometry(text);
     return;
   }
 
@@ -186,6 +248,10 @@ static void text_prepare_line(struct text* text) {
 static void text_destroy_line(struct text* text) {
   if (text->line.line) CFRelease(text->line.line);
   text->line.line = NULL;
+  if (text->line.attributed_string) CFRelease(text->line.attributed_string);
+  text->line.attributed_string = NULL;
+  if (text->line_attributed) CFRelease(text->line_attributed);
+  text->line_attributed = NULL;
 }
 
 bool text_set_max_chars(struct text* text, uint32_t max_chars) {
@@ -241,6 +307,9 @@ void text_init(struct text* text) {
   text->width = 0.f;
   text->advance = 0.f;
   text->bounds = CGRectZero;
+  // text_set_string below reads line.line, so it cannot rely on a zeroed caller.
+  text->line = (struct text_line){ NULL, NULL, 0, 0 };
+  text->line_attributed = NULL;
 
   shadow_init(&text->shadow);
   background_init(&text->background);
@@ -307,6 +376,8 @@ static bool text_set_width(struct text* text, int width) {
 void text_clear_pointers(struct text* text) {
   text->string = NULL;
   text->line.line = NULL;
+  text->line.attributed_string = NULL;
+  text->line_attributed = NULL;
   background_clear_pointers(&text->background);
   font_clear_pointers(&text->font);
   badge_clear_pointers(&text->badge);
@@ -322,20 +393,25 @@ uint32_t text_get_length(struct text* text, bool override) {
   float width = text->advance_centering && text->max_chars == 0
                 ? text->advance
                 : text->width;
-  int len = (int)ceil_positive_float_to_uint32(width)
-            + text->padding_left
-            + text->padding_right;
+  // Padding is signed; keep the length in int64_t and clamp on return.
+  int64_t len = (int64_t)ceil_positive_float_to_uint32(width)
+                + text->padding_left
+                + text->padding_right;
   if ((!text->has_const_width || override)
       && text->background.enabled
       && text->background.image.enabled) {
     CGSize image_size = image_get_size(&text->background.image);
-    if (image_size.width > len) {
-      return image_size.width;
+    if (image_size.width > (CGFloat)len) {
+      if (!(image_size.width > 0.f)) return 0;
+      if (image_size.width >= (CGFloat)UINT32_MAX) return UINT32_MAX;
+      return (uint32_t)image_size.width;
     }
   }
 
   if (text->has_const_width && !override) return text->custom_width;
-  return (len < 0 ? 0 : len);
+  if (len < 0) return 0;
+  if (len > (int64_t)UINT32_MAX) return UINT32_MAX;
+  return (uint32_t)len;
 }
 
 uint32_t text_get_height(struct text* text) {
@@ -367,8 +443,10 @@ static void text_calculate_bounds_at(struct text* text, float x, float y) {
                                 - text->line.descent) / 2);
 
   if (text->background.enabled) {
+    // bounds.size.height is derived output that layout overwrites
+    // (background.h); read the configured override through its accessor.
     uint32_t height = text->background.overrides_height
-                      ? text->background.bounds.size.height
+                      ? background_configured_height(&text->background)
                       : text->bounds.size.height;
 
     background_calculate_bounds(&text->background,
@@ -448,10 +526,45 @@ bool text_animate_scroll(struct text* text) {
   return needs_refresh;
 }
 
+// Shadow pass over markup: explicit run colours in the line override the
+// context fill colour, so copy the prepared runs with every run forced to the
+// shadow colour. The normal pass keeps the line's own colours.
+static CTLineRef text_shadow_line(struct text* text) {
+  if (!text->line_attributed) return NULL;
+
+  CFMutableAttributedStringRef shadow_string =
+    CFAttributedStringCreateMutableCopy(NULL, 0, text->line_attributed);
+  if (!shadow_string) return NULL;
+
+  CFRange all = CFRangeMake(0, CFAttributedStringGetLength(shadow_string));
+  CFAttributedStringRemoveAttribute(shadow_string,
+                                    all,
+                                    kCTForegroundColorFromContextAttributeName);
+  CGColorRef shadow_color = CGColorCreateGenericRGB(text->shadow.color.r,
+                                                    text->shadow.color.g,
+                                                    text->shadow.color.b,
+                                                    text->shadow.color.a);
+  if (shadow_color) {
+    CFAttributedStringSetAttribute(shadow_string,
+                                   all,
+                                   kCTForegroundColorAttributeName,
+                                   shadow_color);
+    CGColorRelease(shadow_color);
+  }
+
+  CTLineRef line = CTLineCreateWithAttributedString(shadow_string);
+  CFRelease(shadow_string);
+  return line;
+}
+
 void text_draw(struct text* text, CGContextRef context) {
   if (!text->drawing) return;
   if (text->background.enabled)
     background_draw(&text->background, context);
+
+  // text_prepare_line models a failed prepare as a NULL line; there is
+  // nothing to draw then (the badge is the owner's job, see text.h).
+  if (!text->line.line) return;
 
   CGContextSaveGState(context);
   if (text->max_chars > 0) {
@@ -480,7 +593,15 @@ void text_draw(struct text* text, CGContextRef context) {
     CGContextSetTextPosition(context,
                              bounds.origin.x + text->padding_left,
                              bounds.origin.y + text->y_offset     );
-    CTLineDraw(text->line.line, context);
+    if (text->markup) {
+      CTLineRef shadow_line = text_shadow_line(text);
+      if (shadow_line) {
+        CTLineDraw(shadow_line, context);
+        CFRelease(shadow_line);
+      }
+    } else {
+      CTLineDraw(text->line.line, context);
+    }
   }
 
   struct color color = text->highlight ? text->highlight_color : text->color;
@@ -547,7 +668,7 @@ void text_serialize(struct text* text, char* indent, FILE* rsp) {
                indent, text->y_offset,
                indent, escaped_family ? escaped_family : "(null)",
                escaped_style ? escaped_style : "(null)", text->font.size,
-               indent, text->custom_width,
+               indent, text->has_const_width ? (int)text->custom_width : -1,
                indent, text->scroll_duration,
                indent, align, indent                                        );
   free(escaped_string);
@@ -709,10 +830,20 @@ bool text_parse_sub_domain(struct text* text, FILE* rsp, struct token property, 
   } else if (token_equals(property, SUB_DOMAIN_BADGE)) {
     return badge_set_value(&text->badge, token_to_string(get_token(&message)));
   } else if (token_equals(property, PROPERTY_MAX_CHARS)) {
-    return text_set_max_chars(text, token_to_int(get_token(&message)));
+    uint32_t max_chars = token_to_int(get_token(&message));
+    if (max_chars > 0 && text->markup) {
+      respond(rsp, "[!] Text: markup and max_chars cannot be used together\n");
+      return false;
+    }
+    return text_set_max_chars(text, max_chars);
   } else if (token_equals(property, PROPERTY_MARKUP)) {
     bool prev = text->markup;
-    text->markup = evaluate_boolean_state(get_token(&message), text->markup);
+    bool markup = evaluate_boolean_state(get_token(&message), text->markup);
+    if (markup && text->max_chars > 0) {
+      respond(rsp, "[!] Text: markup and max_chars cannot be used together\n");
+      return false;
+    }
+    text->markup = markup;
     if (prev != text->markup) text_set_string(text, text->string, true);
     return prev != text->markup;
   } else if (token_equals(property, PROPERTY_PERCENTAGE)

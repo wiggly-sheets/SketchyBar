@@ -40,7 +40,17 @@ struct image {
 
 void image_init(struct image* image);
 bool image_set_enabled(struct image* image, bool enabled);
+// Copies only the image reference; dest must already be destroyed/cleared
+// and path/symbol state is invisible here. See image_copy_state.
 void image_copy(struct image* image, CGImageRef source);
+// Deep-copies the state image_copy cannot see from a bare CGImageRef: path,
+// symbol_name, the borrowed link, and data_ref recomputed from the copied
+// image_ref. Takes ownership of the destination's previous
+// path/symbol_name/data_ref, so call it after image_copy on a cleared
+// destination. background_copy already does this; callers of background_copy
+// need nothing more. Scalars (symbol mode/percentage/colour, rotation, bounds)
+// come from the struct assignment background_copy does.
+void image_copy_state(struct image* image, struct image* source);
 bool image_set_image(struct image* image, CGImageRef new_image_ref, CGRect bounds, bool forced);
 bool image_load(struct image* image, char* path, FILE* rsp);
 bool image_set_scale(struct image* image, float scale);

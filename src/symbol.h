@@ -14,7 +14,8 @@ bool symbol_variable_rendering_available(void);
 
 // Renders an SF Symbol image with the requested variable value. Returns a
 // retained CGImageRef the caller must CGImageRelease, or NULL if the symbol
-// name is unknown, variable rendering is unavailable, or rendering failed.
+// name is unknown or rendering failed. The variable value is ignored below
+// macOS 13, where the default-weight symbol still draws.
 //
 //   name       Symbol name (e.g. "battery.100percent.circle").
 //   value      Variable value in [0, 1]; clamped here as well.
