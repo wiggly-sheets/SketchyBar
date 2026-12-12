@@ -7,9 +7,9 @@
 #include "wifi.h"
 #include "volume.h"
 #include "power.h"
-#include "mouse.h"
 #include "media.h"
 #include "app_windows.h"
+#include "hover.h"
 
 extern void forced_front_app_event();
 
@@ -19,6 +19,8 @@ static CLOCK_CALLBACK(clock_handler) {
 }
 
 void bar_manager_init(struct bar_manager* bar_manager) {
+  bar_manager->bridge_timer = NULL;
+  bar_manager->bridge_timer_context = (CFRunLoopTimerContext) { 0, NULL, NULL, NULL, NULL };
   bar_manager->font_smoothing = false;
   bar_manager->any_bar_hidden = false;
   bar_manager->needs_ordering = false;
@@ -123,7 +125,9 @@ int bar_manager_get_item_index_by_address(struct bar_manager* bar_manager, struc
 
 void bar_manager_move_item(struct bar_manager* bar_manager, struct bar_item* item, struct bar_item* reference, bool before) {
   // Moving an item relative to itself would leave a slot of the list unset.
-  if (bar_manager->bar_item_count <= 0 || item == reference) return;
+  // An item outside the list would duplicate the reference and overflow tmp.
+  if (bar_manager->bar_item_count <= 0 || item == reference
+      || bar_manager_get_item_index_by_address(bar_manager, item) < 0) return;
   struct bar_item* tmp[bar_manager->bar_item_count];
   int count = 0;
   for (int i = 0; i < bar_manager->bar_item_count; i++) {
@@ -245,8 +249,12 @@ bool bar_manager_set_position(struct bar_manager* bar_manager, char pos) {
 }
 
 bool bar_manager_set_label_rotation(struct bar_manager* bar_manager, int degrees) {
-  if (bar_manager->label_rotation == degrees) return false;
-  bar_manager->label_rotation = degrees;
+  // Normalize modulo 360 and accept only quarter turns: extent swapping and
+  // the shadow inset are derived for 90/270 (see bar_layout_stack).
+  int normalized = ((degrees % 360) + 360) % 360;
+  if (normalized != 0 && normalized != 90 && normalized != 270) return false;
+  if (bar_manager->label_rotation == normalized) return false;
+  bar_manager->label_rotation = normalized;
   // Turning the items changes how much stack each one takes.
   bar_manager->bar_needs_resize = true;
   bar_manager->needs_ordering = true;
@@ -324,29 +332,6 @@ bool bar_manager_bar_belongs_on_space(struct bar_manager* bar_manager, struct ba
 
 // Re-evaluates bar visibility against the spaces that are on screen right now.
 // Without this a selector change only takes effect on the next space change.
-bool bar_manager_update_shown(struct bar_manager* bar_manager) {
-  bool changed = false;
-  for (int i = 0; i < bar_manager->bar_count; i++) {
-    struct bar* bar = bar_manager->bars[i];
-    bool was_shown = bar->shown;
-    bar->shown = bar_manager_bar_belongs_on_space(bar_manager,
-                                                  bar,
-                                                  display_space_id(bar->did));
-
-    if (was_shown == bar->shown) continue;
-    bar_manager->needs_ordering |= bar->shown;
-    changed = true;
-  }
-
-  if (changed) {
-    // bar_resize is what parks a hidden bar off screen, so a visibility change
-    // only lands if the resize pass runs.
-    bar_manager->bar_needs_resize = true;
-    bar_manager->bar_needs_update = true;
-  }
-
-  return changed;
-}
 
 bool bar_manager_set_show_in_fullscreen(struct bar_manager* bar_manager, uint32_t selector, bool show_in_fullscreen) {
   struct display_selection previous = bar_manager->show_in_fullscreen;
@@ -443,15 +428,16 @@ void bar_manager_unfreeze(struct bar_manager *bar_manager) {
 
 // along/cross are display extents: horizontal along is the item length,
 // vertical upright along is its height, vertical rotated along is its
-// length (HEAD bar branches, via bar_item_side_extents whose flag means
-// "length runs along the stack"). advance is the stack-step basis: on a
-// horizontal bar HEAD top_bottom advanced const items by custom_width
-// (bar_item_get_length(item,false)) while the frame kept display length, so
-// advance differs from along exactly when custom_width < content length.
-// On a vertical bar HEAD left_right advanced by the side_extents along
-// value, i.e. bar_item_get_length(...,true), which honours const width only
-// when custom_width > content length; advance equals along there. The
-// horizontal get_length(false) basis is the intentional per-axis difference.
+// length (via bar_item_side_extents, whose flag means "length runs along
+// the stack"). advance is the stack-step basis. Documented delta: the
+// merge-base (6284ee8 bar.c:411-423) had explicit const-width branches on
+// the vertical advance; the branch HEAD (0ca2f7e bar.c:530-533) removed
+// them and advances by the side_extents along value, which honours const
+// width only when custom_width > content length. This keeps the branch HEAD
+// behavior for a vertical bar (advance == along) and the HEAD top_bottom
+// get_length(false) basis for a horizontal one, where a const item below
+// content length packs tighter while its frame keeps display length.
+
 void bar_manager_item_extent(struct bar_item* bar_item, const struct bar_geometry* geometry, CGFloat* along, CGFloat* cross, CGFloat* advance) {
   int64_t stack_extent = 0;
   int64_t strip_extent = 0;
@@ -469,7 +455,8 @@ void bar_manager_item_extent(struct bar_item* bar_item, const struct bar_geometr
 struct bar_geometry bar_manager_resolve_geometry(struct bar_manager* bar_manager, struct bar* bar) {
   bool vertical = bar_manager->position == BAR_SIDE_LEFT
                   || bar_manager->position == BAR_SIDE_RIGHT;
-  bool rotated = vertical && bar_manager->label_rotation != 0;
+  int rotation = ((bar_manager->label_rotation % 360) + 360) % 360;
+  bool rotated = vertical && (rotation == 90 || rotation == 270);
   CGFloat thickness = bar_manager->background.bounds.size.height;
   CGFloat cross_inset = 0;
   if (vertical) {
@@ -496,7 +483,8 @@ struct bar_geometry bar_manager_resolve_geometry(struct bar_manager* bar_manager
                                     rotated,
                                     thickness,
                                     cross_inset,
-                                    (enum bar_side)bar_manager->position };
+                                    (enum bar_side)bar_manager->position,
+                                    rotation };
 }
 
 uint32_t bar_manager_length_for_bar_side(struct bar_manager* bar_manager, struct bar* bar, char slot, const struct bar_geometry* geometry) {
@@ -775,44 +763,14 @@ void bar_manager_reset(struct bar_manager* bar_manager) {
   bar_manager_begin(bar_manager);
 }
 
-struct display_target {
-  uint32_t did;
-  uint32_t adid;
-};
-
-// The displays the bar configuration asks for, in arrangement order. Both the
-// initial build and the display change reconciliation use this list, so they
-// cannot disagree about where bars belong.
-static uint32_t bar_manager_target_displays(struct bar_manager* bar_manager, struct display_target targets[32]) {
-  if (bar_manager->displays == DISPLAY_MAIN_PATTERN) {
-    uint32_t did = display_main_display_id();
-    // display_arrangement returns 0 while the main display is missing from the
-    // managed list mid-reconfiguration; adid 0 indexes windows[-1].
-    uint32_t adid = display_arrangement(did);
-    targets[0] = (struct display_target){ did, adid > 0 ? adid : 1 };
-    return 1;
-  }
-
-  uint32_t count = 0;
-  uint32_t display_count = display_active_display_count();
-  for (uint32_t index = 1; index <= display_count && index <= 32; index++) {
-    if (!(bar_manager->displays & 1u << (index - 1))) continue;
-    targets[count++] = (struct display_target){
-      display_arrangement_display_id(index),
-      index
-    };
-  }
-  return count;
-}
-
-static struct bar* bar_manager_create_bar(struct bar_manager* bar_manager, struct display_target target) {
+struct bar* bar_manager_create_bar(struct bar_manager* bar_manager, struct display_target target) {
   struct bar* bar = bar_create(target.did, target.adid);
   bar->adid = target.adid;
   if (bar_manager->any_bar_hidden) bar_set_hidden(bar, true);
   return bar;
 }
 
-static void bar_manager_update_active_displays(struct bar_manager* bar_manager) {
+void bar_manager_update_active_displays(struct bar_manager* bar_manager) {
   bar_manager->active_displays = 0;
   for (int i = 0; i < bar_manager->bar_count; i++) {
     bar_manager->active_displays |= 1 << bar_manager->bars[i]->adid;
@@ -838,170 +796,6 @@ void bar_manager_begin(struct bar_manager* bar_manager) {
   bar_manager->needs_ordering = true;
 }
 
-// Brings the bars in line with the current display layout without tearing
-// down bars whose display and arrangement index are unchanged. Item windows
-// are stored per arrangement index, so a bar is only kept when both its
-// display id and its arrangement index still match; every other bar is
-// destroyed (with its item windows) before any new bar is created, so a new
-// bar never inherits stale item windows at a reused arrangement index.
-static void bar_manager_reconcile_bars(struct bar_manager* bar_manager) {
-  struct display_target targets[32];
-  uint32_t target_count = bar_manager_target_displays(bar_manager, targets);
-  struct bar* kept[32] = { NULL };
-
-  bool main_pattern = bar_manager->displays == DISPLAY_MAIN_PATTERN;
-  bar_manager_reset_bar_association(bar_manager);
-  for (int i = 0; i < bar_manager->bar_count; i++) {
-    struct bar* bar = bar_manager->bars[i];
-    bool matched = false;
-    for (uint32_t j = 0; j < target_count; j++) {
-      if (kept[j] || targets[j].adid != bar->adid) continue;
-      // With display=main the single bar keeps its arrangement slot across
-      // display changes, so its windows can stay. Rebuilding them blocks the
-      // main thread on WindowServer while the bar draws nothing.
-      if (targets[j].did != bar->did && !main_pattern) continue;
-      bar->did = targets[j].did;
-      kept[j] = bar;
-      matched = true;
-      break;
-    }
-    if (matched) continue;
-
-    for (int j = 0; j < bar_manager->bar_item_count; j++) {
-      bar_item_remove_window(bar_manager->bar_items[j], bar->adid);
-    }
-    bar_destroy(bar);
-  }
-
-  bar_manager->bar_count = target_count;
-  bar_manager->bars = (struct bar **) realloc(
-                              bar_manager->bars,
-                              sizeof(struct bar *) * bar_manager->bar_count);
-
-  for (uint32_t j = 0; j < target_count; j++) {
-    if (kept[j]) {
-      struct bar* bar = kept[j];
-      bar->sid = mission_control_index(display_space_id(bar->did));
-      bar_manager->bars[j] = bar;
-    } else {
-      bar_manager->bars[j] = bar_manager_create_bar(bar_manager, targets[j]);
-      bar_manager->needs_ordering = true;
-    }
-  }
-
-  bar_manager_update_active_displays(bar_manager);
-}
-
-struct bar_item* bar_manager_get_item_by_point(struct bar_manager* bar_manager, CGPoint point, struct window** window_out) {
-  for (int i = 0; i < bar_manager->bar_item_count; i++) {
-    struct bar_item* bar_item = bar_manager->bar_items[i];
-    if (!bar_item->drawing) continue;
-
-    for (int adid = 1; adid <= bar_item->num_windows; adid++) {
-      struct window* window = bar_item_peek_window(bar_item, adid);
-      if (!window) continue;
-
-      CGRect frame = window->frame;
-      frame.origin = window->origin;
-      if (cgrect_contains_point(&frame, &point)) {
-        if (window_out) *window_out = window;
-        return bar_item;
-      }
-    }
-  }
-  return NULL;
-}
-
-struct bar_item* bar_manager_get_item_by_wid(struct bar_manager* bar_manager, uint32_t wid, struct window** window_out) {
-  for (int i = 0; i < bar_manager->bar_item_count; i++) {
-    struct bar_item* bar_item = bar_manager->bar_items[i];
-    if (!bar_item->drawing) continue;
-
-    for (int adid = 1; adid <= bar_item->num_windows; adid++) {
-      struct window* window = bar_item_peek_window(bar_item, adid);
-      if (!window) continue;
-
-      if (window->id == wid) {
-        if (window_out) *window_out = window;
-        return bar_item;
-      }
-    }
-  }
-  return NULL;
-}
-
-struct bar* bar_manager_get_bar_by_wid(struct bar_manager* bar_manager, uint32_t wid) {
-  for (int i = 0; i < bar_manager->bar_count; i++) {
-    if (bar_manager->bars[i]->window.id == wid) {
-      return bar_manager->bars[i];
-    }
-  }
-  return NULL;
-}
-
-bool bar_manager_mouse_over_any_bar(struct bar_manager* bar_manager) {
-  for (int i = 0; i < bar_manager->bar_count; i++) {
-    if (bar_manager->bars[i]->mouse_over) return true;
-  }
-  return false;
-}
-
-struct popup* bar_manager_get_popup_by_wid(struct bar_manager* bar_manager, uint32_t wid) {
-  for (int i = 0; i < bar_manager->bar_item_count; i++) {
-    struct bar_item* bar_item = bar_manager->bar_items[i];
-    if (!bar_item->drawing || !bar_item->popup.drawing) {
-      continue;
-    }
-
-    struct window* window = &bar_item->popup.window;
-
-    if (window->id == wid) {
-      return &bar_item->popup;
-    }
-  }
-  return NULL;
-}
-
-struct popup* bar_manager_get_popup_by_point(struct bar_manager* bar_manager, CGPoint point) {
-  for (int i = 0; i < bar_manager->bar_item_count; i++) {
-    struct bar_item* bar_item = bar_manager->bar_items[i];
-    if (!bar_item->drawing || !bar_item->popup.drawing) {
-      continue;
-    }
-
-    struct window* window = &bar_item->popup.window;
-
-    CGRect frame = window->frame;
-    frame.origin = window->origin;
-
-    if (CGRectContainsPoint(frame, point)) return &bar_item->popup;
-  }
-  return NULL;
-
-}
-
-struct bar* bar_manager_get_bar_by_point(struct bar_manager* bar_manager, CGPoint point) {
-  for (int i = 0; i < bar_manager->bar_count; i++) {
-    struct window* window = &bar_manager->bars[i]->window;
-
-    CGRect frame = window->frame;
-    frame.origin = window->origin;
-
-    if (CGRectContainsPoint(frame, point)) return bar_manager->bars[i];
-  }
-  return NULL;
-}
-
-bool bar_manager_mouse_over_any_popup(struct bar_manager* bar_manager) {
-  for (int i = 0; i < bar_manager->bar_item_count; i++) {
-    struct bar_item* bar_item = bar_manager->bar_items[i];
-    if (!bar_item->drawing || !bar_item->popup.drawing) {
-      continue;
-    }
-    if (bar_item->popup.mouse_over) return true;
-  }
-  return false;
-}
 
 void bar_manager_custom_events_trigger(struct bar_manager* bar_manager, char* name, struct env_vars* env_vars) {
   uint64_t flag = custom_events_get_flag_for_name(&bar_manager->custom_events,
@@ -1030,19 +824,6 @@ void bar_manager_display_added(struct bar_manager* bar_manager, uint32_t did) {
   bar_manager_display_changed(bar_manager);
 }
 
-static void bar_manager_apply_display_layout(struct bar_manager* bar_manager, bool rebuild) {
-  bar_manager->active_adid = display_active_display_adid();
-
-  bar_manager_freeze(bar_manager);
-  if (rebuild) bar_manager_reset(bar_manager);
-  else bar_manager_reconcile_bars(bar_manager);
-  bar_manager_unfreeze(bar_manager);
-  bar_manager_refresh(bar_manager, true);
-
-  bar_manager_handle_display_change(bar_manager);
-  bar_manager_handle_space_change(bar_manager, true);
-  animator_renew_display_link(&bar_manager->animator);
-}
 
 void bar_manager_display_changed(struct bar_manager* bar_manager) {
   // Display events arrive inside the CoreGraphics reconfiguration callback.
@@ -1060,171 +841,7 @@ void bar_manager_display_changed(struct bar_manager* bar_manager) {
   });
 }
 
-void bar_manager_cancel_drag(struct bar_manager* bar_manager) {
-  for (uint32_t i = 0; i < bar_manager->bar_item_count; i++) {
-    bar_item_cancel_drag(bar_manager->bar_items[i]);
-  }
-}
 
-void bar_manager_handle_mouse_entered_global(struct bar_manager* bar_manager) {
-  bar_manager_custom_events_trigger(bar_manager,
-                                    COMMAND_SUBSCRIBE_MOUSE_ENTERED_GLOBAL,
-                                    NULL                                   );
-}
-
-void bar_manager_clear_mouse_over(struct bar_manager* bar_manager) {
-  for (int i = 0; i < bar_manager->bar_count; i++) {
-    bar_manager->bars[i]->mouse_over = false;
-  }
-  for (int i = 0; i < bar_manager->bar_item_count; i++) {
-    bar_manager->bar_items[i]->popup.mouse_over = false;
-  }
-}
-
-void bar_manager_handle_mouse_exited_global(struct bar_manager* bar_manager) {
-  // The pointer is over no bar and no popup, whichever window reported it.
-  bar_manager_clear_mouse_over(bar_manager);
-  bar_manager_custom_events_trigger(bar_manager,
-                                    COMMAND_SUBSCRIBE_MOUSE_EXITED_GLOBAL,
-                                    NULL                                  );
-
-  bar_manager_handle_mouse_exited(bar_manager, NULL);
-}
-
-void bar_manager_handle_mouse_scrolled_global(struct bar_manager* bar_manager, int scroll_delta, uint32_t adid, uint32_t modifier) {
-  struct env_vars env_vars;
-  env_vars_init(&env_vars);
-  char delta_ver_str[32];
-  snprintf(delta_ver_str, 32, "%d", scroll_delta);
-  env_vars_set(&env_vars,
-               string_copy("SCROLL_DELTA"),
-               string_copy(delta_ver_str));
-
-  char info_str[256];
-  snprintf(info_str, 256, "{\n"
-                          "\t\"delta\": %d,\n"
-                          "\t\"modifier\": \"%s\",\n"
-                          "\t\"modfier_code\": %u\n"
-                          "}\n",
-                          scroll_delta,
-                          get_modifier_description(modifier),
-                          modifier                           );
-
-  env_vars_set(&env_vars, string_copy("INFO"), string_copy(info_str));
-
-  char adid_str[32];
-  snprintf(adid_str, 32, "%u", adid);
-  env_vars_set(&env_vars,
-               string_copy("DID"),
-               string_copy(adid_str));
-
-  env_vars_set(&env_vars,
-               string_copy("MODIFIER"),
-               string_copy(get_modifier_description(modifier)));
-
-  bar_manager_custom_events_trigger(bar_manager,
-                                    COMMAND_SUBSCRIBE_MOUSE_SCROLLED_GLOBAL,
-                                    &env_vars                               );
-  env_vars_destroy(&env_vars);
-}
-
-void bar_manager_handle_mouse_entered(struct bar_manager* bar_manager, struct bar_item* bar_item, struct window* window) {
-  if (!bar_item) return;
-  bar_item_mouse_entered(bar_item, window);
-}
-
-void bar_manager_handle_mouse_exited(struct bar_manager* bar_manager, struct bar_item* bar_item) {
-  if (!bar_item) {
-    for (int i = 0; i < bar_manager->bar_item_count; i++)
-      bar_item_mouse_exited(bar_manager->bar_items[i]);
-  } else {
-    bar_item_mouse_exited(bar_item);
-  }
-}
-
-void bar_manager_handle_volume_change(struct bar_manager* bar_manager, struct volume_info* volume) {
-  struct env_vars env_vars;
-  env_vars_init(&env_vars);
-  char volume_str[16];
-  snprintf(volume_str, 16, "%d", (int)(volume->effective_volume*100. + 0.5));
-  env_vars_set(&env_vars, string_copy("INFO"), string_copy(volume_str));
-  if (volume->volume < 0) snprintf(volume_str, 16, "unknown");
-  else snprintf(volume_str, 16, "%d", volume->volume);
-  env_vars_set(&env_vars, string_copy("VOLUME"), string_copy(volume_str));
-  env_vars_set(&env_vars,
-               string_copy("MUTED"),
-               string_copy(volume->muted < 0 ? "unknown"
-                           : volume->muted ? "true" : "false"));
-  bar_manager_custom_events_trigger(bar_manager,
-                                    COMMAND_SUBSCRIBE_VOLUME_CHANGE,
-                                    &env_vars                       );
-  env_vars_destroy(&env_vars);
-}
-
-void bar_manager_handle_wifi_change(struct bar_manager* bar_manager, char* ssid) {
-  struct env_vars env_vars;
-  env_vars_init(&env_vars);
-  env_vars_set(&env_vars, string_copy("INFO"), string_copy(ssid));
-  bar_manager_custom_events_trigger(bar_manager,
-                                    COMMAND_SUBSCRIBE_WIFI_CHANGE,
-                                    &env_vars                     );
-  env_vars_destroy(&env_vars);
-}
-
-void bar_manager_handle_brightness_change(struct bar_manager* bar_manager, float brightness) {
-  struct env_vars env_vars;
-  env_vars_init(&env_vars);
-  char brightness_str[16];
-  snprintf(brightness_str, 16, "%d", (int)(brightness*100. + 0.5));
-  env_vars_set(&env_vars, string_copy("INFO"), string_copy(brightness_str));
-  bar_manager_custom_events_trigger(bar_manager,
-                                    COMMAND_SUBSCRIBE_BRIGHTNESS_CHANGE,
-                                    &env_vars                           );
-  env_vars_destroy(&env_vars);
-}
-
-void bar_manager_handle_power_source_change(struct bar_manager* bar_manager, char* state) {
-  struct env_vars env_vars;
-  env_vars_init(&env_vars);
-  env_vars_set(&env_vars, string_copy("INFO"), string_copy(state));
-  bar_manager_custom_events_trigger(bar_manager,
-                                    COMMAND_SUBSCRIBE_POWER_SOURCE_CHANGE,
-                                    &env_vars                             );
-  env_vars_destroy(&env_vars);
-}
-
-void bar_manager_handle_battery_change(struct bar_manager* bar_manager, char* state) {
-  struct env_vars env_vars;
-  env_vars_init(&env_vars);
-  env_vars_set(&env_vars, string_copy("INFO"), string_copy(state));
-  bar_manager_custom_events_trigger(bar_manager,
-                                    COMMAND_SUBSCRIBE_BATTERY_CHANGE,
-                                    &env_vars                             );
-  env_vars_destroy(&env_vars);
-}
-
-void bar_manager_handle_media_change(struct bar_manager* bar_manager, char* info) {
-  struct env_vars env_vars;
-  env_vars_init(&env_vars);
-  env_vars_set(&env_vars, string_copy("INFO"), string_copy(info));
-  bar_manager_custom_events_trigger(bar_manager,
-                                    COMMAND_SUBSCRIBE_MEDIA_CHANGE,
-                                    &env_vars                      );
-  env_vars_destroy(&env_vars);
-}
-
-void bar_manager_handle_media_cover_change(struct bar_manager* bar_manager, CGImageRef image) {
-  bool needs_refresh = false;
-  if (image_set_image(&bar_manager->current_artwork, image, CGRectNull, false)){
-    for (int i = 0; i < bar_manager->bar_item_count; i++) {
-      struct bar_item* bar_item = bar_manager->bar_items[i];
-      needs_refresh |= bar_item_set_media_cover(bar_item,
-                                                &bar_manager->current_artwork);
-    }
-  }
-
-  if (needs_refresh) bar_manager_refresh(bar_manager, false);
-}
 
 void bar_manager_handle_front_app_switch(struct bar_manager* bar_manager, char* info) {
   struct env_vars env_vars;
@@ -1246,80 +863,6 @@ void bar_manager_handle_space_windows_change(struct bar_manager* bar_manager, ch
   env_vars_destroy(&env_vars);
 }
 
-bool bar_manager_handle_space_change(struct bar_manager* bar_manager, bool forced) {
-  if (bar_manager->sleeps || !display_active_display_count()) return false;
-  struct env_vars env_vars;
-  env_vars_init(&env_vars);
-  char info[19 * bar_manager->bar_count + 4];
-  info[0] = '{';
-  info[1] = '\n';
-  uint32_t cursor = 2;
-  char separator[] = ",";
-  bar_manager_freeze(bar_manager);
-  bool force_refresh = false;
-  bool changed = forced;
-  for (int i = 0; i < bar_manager->bar_count; i++) {
-    uint64_t dsid = display_space_id(bar_manager->bars[i]->did);
-    uint32_t sid = mission_control_index(dsid);
-    changed |= bar_manager->bars[i]->sid != sid;
-    bar_manager->bars[i]->sid = sid;
-
-    bool was_shown = bar_manager->bars[i]->shown;
-    bar_manager->bars[i]->shown = bar_manager_bar_belongs_on_space(
-                                                       bar_manager,
-                                                       bar_manager->bars[i],
-                                                       dsid                 );
-    changed |= was_shown != bar_manager->bars[i]->shown;
-
-    bar_manager->needs_ordering |= !was_shown && bar_manager->bars[i]->shown;
-    force_refresh |= !was_shown && bar_manager->bars[i]->shown;
-    force_refresh |= !bar_manager->bars[i]->shown && was_shown;
-
-    if (bar_manager->bars[i]->dsid != dsid) {
-      changed = true;
-      bar_manager->bars[i]->dsid = dsid;
-      if (!bar_manager->sticky && bar_manager->bars[i]->shown)
-        bar_change_space(bar_manager->bars[i], dsid);
-      // The menu bar may be revealed on one space and hidden on another.
-      bar_update_window_level(bar_manager->bars[i]);
-    }
-    if (i == bar_manager->bar_count - 1)
-      separator[0] = '\0';
-
-    snprintf(info + cursor, 19 * bar_manager->bar_count + 4 - cursor,
-                            "\t\"display-%d\": %d%s\n",
-                            bar_manager->bars[i]->adid,
-                            bar_manager->bars[i]->sid,
-                            separator                                );
-    cursor = strlen(info);
-  }
-
-  // macOS posts several active-space notifications per switch. Scripts only
-  // need the ones that change a display's space or the focused display.
-  uint32_t active_adid = display_active_display_adid();
-  changed |= active_adid != bar_manager->space_change_adid;
-  bar_manager->space_change_adid = active_adid;
-  if (!changed) {
-    bar_manager_unfreeze(bar_manager);
-    env_vars_destroy(&env_vars);
-    return false;
-  }
-
-  info[cursor] = '}';
-  info[cursor + 1] = '\0';
-  env_vars_set(&env_vars, string_copy("INFO"), string_copy(info));
-
-  bar_manager_update_space_components(bar_manager, forced);
-  bar_manager_custom_events_trigger(bar_manager,
-                                    COMMAND_SUBSCRIBE_SPACE_CHANGE,
-                                    &env_vars                      );
-
-
-  bar_manager_unfreeze(bar_manager);
-  bar_manager_refresh(bar_manager, force_refresh);
-  env_vars_destroy(&env_vars);
-  return true;
-}
 
 #define ACTIVE_DISPLAY_POLL_INTERVAL_NS (100 * 1000 * 1000)
 
@@ -1401,19 +944,14 @@ void bar_manager_handle_notification(struct bar_manager* bar_manager, struct not
   notification_destroy(notification);
 }
 
-// tooltip.h is outside this worker's ownership, so the destroy entry point is
-// declared here; it is defined in tooltip.c next to tooltip_hide.
-void tooltip_destroy(struct tooltip* tooltip);
-
 void bar_manager_destroy(struct bar_manager* bar_manager) {
+  bar_manager_bridge_watch_stop(bar_manager);
   for (int i = 0; i < bar_manager->bar_item_count; i++) {
     struct bar_item* bar_item = bar_manager->bar_items[i];
     if (bar_item->event_port) {
       mach_send_message(bar_item->event_port, "k", 2, false);
     }
   }
-
-  animator_destroy(&bar_manager->animator);
 
   while (bar_manager->bar_item_count > 0) {
     bar_manager_remove_item(bar_manager, bar_manager->bar_items[0]);
@@ -1425,6 +963,10 @@ void bar_manager_destroy(struct bar_manager* bar_manager) {
   }
 
   bar_item_destroy(&bar_manager->default_item, false);
+
+  // After every item (and popup item) is gone: removal cancels animations.
+  animator_destroy(&bar_manager->animator);
+
   custom_events_destroy(&bar_manager->custom_events);
   background_destroy(&bar_manager->background);
   tooltip_destroy(&bar_manager->tooltip);

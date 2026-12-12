@@ -51,7 +51,7 @@ uint32_t display_selector_parse(struct token token, bool* error) {
   return *error ? DISPLAY_SELECTOR_NONE : selector;
 }
 
-bool display_selector_matches(uint32_t selector, struct bar* bar) {
+static bool display_selector_matches(uint32_t selector, struct bar* bar) {
   if (selector == DISPLAY_SELECTOR_NONE || !bar) return false;
   if (selector & DISPLAY_SELECTOR_ALL) return true;
 

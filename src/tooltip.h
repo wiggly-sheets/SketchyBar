@@ -13,5 +13,6 @@ struct tooltip {
 };
 
 void tooltip_init(struct tooltip* tooltip);
+void tooltip_destroy(struct tooltip* tooltip);
 void tooltip_show(struct tooltip* tooltip, struct bar_item* host, CGRect anchor);
 void tooltip_hide(struct tooltip* tooltip);

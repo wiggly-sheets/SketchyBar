@@ -88,6 +88,22 @@ static void event_mach_message(void* context) {
   handle_message_mach(context);
 }
 
+// Converts a screen point to the item's local (draw) coordinates. On a
+// rotated side bar the reference the slider hit-tests against is local, so
+// the point must be inverse-rotated; popup members and groups are exempt
+// exactly as in bar_draw.
+static CGPoint event_point_in_window_coords(struct bar_item* bar_item, struct window* window, CGPoint point) {
+  CGPoint point_in_window = { point.x - window->origin.x,
+                              point.y - window->origin.y };
+  uint32_t adid = bar_item_get_window_adid(bar_item, window);
+  if (adid == 0) return point_in_window;
+
+  struct bar_geometry geometry = bar_manager_resolve_geometry(
+                      &g_bar_manager,
+                      bar_manager_find_bar_by_adid(&g_bar_manager, adid));
+  return bar_rotation_local_point(bar_item, window, &geometry, point_in_window);
+}
+
 static void event_mouse_up(void* context) {
   CGPoint point = CGEventGetLocation(context);
   uint32_t wid = get_wid_from_cg_event(context);
@@ -124,8 +140,7 @@ static void event_mouse_up(void* context) {
 
   CGPoint point_in_window_coords = CGPointZero;
   if (bar_item && window) {
-    point_in_window_coords.x = point.x - window->origin.x;
-    point_in_window_coords.y = point.y - window->origin.y;
+    point_in_window_coords = event_point_in_window_coords(bar_item, window, point);
 
     uint32_t adid = bar_item_get_window_adid(bar_item, window);
     if (adid > 0) popup_set_target_adid(&bar_item->popup, adid);
@@ -153,10 +168,8 @@ static void event_mouse_dragged(void* context) {
   if (!bar_item || !bar_item->has_slider) return;
 
   CGPoint point_in_window_coords = CGPointZero;
-  if (bar_item && window) {
-    point_in_window_coords.x = point.x - window->origin.x;
-    point_in_window_coords.y = point.y - window->origin.y;
-  }
+  if (bar_item && window)
+    point_in_window_coords = event_point_in_window_coords(bar_item, window, point);
 
   bar_item_on_drag(bar_item, point_in_window_coords);
 
@@ -190,12 +203,14 @@ static void event_mouse_scrolled(void* context) {
                   || g_bar_manager.position == BAR_SIDE_RIGHT;
   // CGEventTypes.h: Axis1 is the vertical wheel, Axis2 the horizontal one.
   // Read the wheel along the bar's axis: a side bar takes the vertical wheel
-  // (no horizontal gesture needed, CHANGELOG 2.30.0), a horizontal bar the
-  // horizontal wheel.
-  int scroll_delta
-    = CGEventGetIntegerValueField(context,
-        vertical ? kCGScrollWheelEventDeltaAxis1
-                 : kCGScrollWheelEventDeltaAxis2);
+  // (no horizontal gesture needed, CHANGELOG 2.30.0). A horizontal bar
+  // prefers the horizontal wheel but falls back to the vertical one, so a
+  // normal mouse wheel still scrolls it.
+  int axis1 = (int)CGEventGetIntegerValueField(context,
+                                              kCGScrollWheelEventDeltaAxis1);
+  int axis2 = (int)CGEventGetIntegerValueField(context,
+                                              kCGScrollWheelEventDeltaAxis2);
+  int scroll_delta = vertical ? axis1 : (axis2 ? axis2 : axis1);
   uint32_t modifier_keys = CGEventGetFlags(context);
 
   uint64_t event_time = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW_APPROX);

@@ -28,7 +28,6 @@ struct display_selection {
 };
 
 uint32_t display_selector_parse(struct token token, bool* error);
-bool display_selector_matches(uint32_t selector, struct bar* bar);
 uint32_t display_selector_resolve(uint32_t selector, struct bar_manager* bar_manager);
 
 void display_selection_apply(struct bar_manager* bar_manager, struct display_selection* selection, uint32_t selector, bool enable);

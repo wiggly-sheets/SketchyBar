@@ -175,6 +175,13 @@ static void popup_anchor_nested_for_item(struct popup* popup, struct bar_item* b
   popup_calculate_bounds(&bar_item->popup, bar);
 }
 
+struct popup_row {
+  uint32_t first;
+  uint32_t count;
+  uint32_t width;
+  uint32_t height;
+};
+
 static void popup_calculate_horizontal_bounds(struct popup* popup, struct bar* bar, uint32_t* y_inout, uint32_t* width_inout, bool place) {
   uint32_t y = *y_inout;
   uint32_t width = *width_inout;
@@ -187,17 +194,13 @@ static void popup_calculate_horizontal_bounds(struct popup* popup, struct bar* b
   bool has_image = popup->background.enabled
                    && popup->background.image.enabled;
 
-  // First pass: partition items into rows and store each item's row, so the
-  // positioning pass below never recomputes the row-break rule.
-  uint32_t row_widths[popup->num_items + 1];
-  uint32_t row_heights[popup->num_items + 1];
-  uint32_t row_item_counts[popup->num_items + 1];
-  uint32_t item_rows[popup->num_items + 1];
-  memset(row_widths, 0, sizeof(row_widths));
-  memset(row_heights, 0, sizeof(row_heights));
-  memset(row_item_counts, 0, sizeof(row_item_counts));
-  memset(item_rows, 0, sizeof(item_rows));
+  // One pass partitions the visible items into rows (the break rule lives
+  // here only); the placement pass walks the stored rows.
+  struct popup_row rows[popup->num_items + 1];
+  uint32_t visible[popup->num_items + 1];
+  memset(rows, 0, sizeof(rows));
   uint32_t row_count = 0;
+  uint32_t visible_count = 0;
   bool first_visible = true;
 
   for (int j = 0; j < popup->num_items; j++) {
@@ -208,12 +211,16 @@ static void popup_calculate_horizontal_bounds(struct popup* popup, struct bar* b
     bool row_break = false;
     if (!first_visible) {
       if (bar_item->line_break) row_break = true;
-      else if (has_columns && row_item_counts[row_count] >= popup->columns)
+      else if (has_columns && rows[row_count].count >= popup->columns)
         row_break = true;
     }
     if (row_break) row_count++;
     first_visible = false;
-    item_rows[j] = row_count;
+
+    struct popup_row* row = &rows[row_count];
+    if (row->count == 0) row->first = visible_count;
+    visible[visible_count++] = (uint32_t)j;
+    row->count++;
 
     uint32_t cell_height = max(bar_item_get_height(bar_item),
                                popup->cell_size              );
@@ -224,120 +231,98 @@ static void popup_calculate_horizontal_bounds(struct popup* popup, struct bar* b
                          + bar_item->background.padding_left
                          + bar_item_get_length(bar_item, false));
 
-    if (row_item_counts[row_count] > 0)
-      row_widths[row_count] += popup->cell_padding;
+    if (row->count > 1) row->width += popup->cell_padding;
+    row->width += item_w;
 
-    row_widths[row_count] += item_w;
-    row_item_counts[row_count]++;
-
-    if (cell_height > row_heights[row_count])
-      row_heights[row_count] = cell_height;
+    if (cell_height > row->height) row->height = cell_height;
   }
   if (!first_visible) row_count++;
 
   if (has_image && row_count > 0) {
     uint32_t image_height = image_get_size(&popup->background.image).height;
-    if (image_height > row_heights[0]) row_heights[0] = image_height;
+    if (image_height > rows[0].height) rows[0].height = image_height;
   }
 
   uint32_t max_row_width = 0;
   for (uint32_t r = 0; r < row_count; r++) {
-    if (row_widths[r] > max_row_width) max_row_width = row_widths[r];
+    if (rows[r].width > max_row_width) max_row_width = rows[r].width;
   }
 
   uint32_t content_width = max_row_width;
-
-  // Second pass: position items row by row using the stored rows.
-  uint32_t current_row = 0;
-  uint32_t col_in_row = 0;
-  first_visible = true;
   uint32_t x_inset = popup->background.border_width;
-  uint32_t x = x_inset;
 
-  if (has_image && row_count > 0) {
-    int64_t centered = ((int64_t)width - (int64_t)row_widths[0]) / 2;
-    x = centered > 0 ? (uint32_t)centered : 0;
+  for (uint32_t r = 0; r < row_count; r++) {
+    if (r > 0) y += rows[r - 1].height + popup->cell_padding;
+
+    uint32_t x = x_inset;
+    if (has_image) {
+      int64_t centered = ((int64_t)width - (int64_t)rows[r].width) / 2;
+      x = centered > 0 ? (uint32_t)centered : 0;
+    }
+
+    for (uint32_t k = 0; k < rows[r].count; k++) {
+      if (k > 0) x += popup->cell_padding;
+
+      struct bar_item* bar_item = popup->items[visible[rows[r].first + k]];
+      uint32_t item_height = rows[r].height;
+      uint32_t item_x = max((int)x + (has_cell_width ? 0
+                            : bar_item->background.padding_left), 0);
+      uint32_t item_y = item_height / 2;
+
+      uint32_t n = rows[r].count;
+      uint32_t row_cell_width = 0;
+      if (has_cell_width && n > 0) {
+        if (popup->fill_row) {
+          int64_t filled = (int64_t)content_width
+                           - (int64_t)(n - 1) * (int64_t)popup->cell_padding;
+          row_cell_width = filled > 0 ? (uint32_t)(filled / (int64_t)n) : 0;
+        } else {
+          row_cell_width = popup->cell_width;
+        }
+      }
+
+      // Grid basis is row_cell_width whenever set, const or not (-1: no
+      // override, item const applies); intentional delta vs HEAD for the
+      // cell_width+const combo, grid coherence wins. No item mutation.
+      CGFloat width_override = -1;
+      if (row_cell_width > 0)
+        width_override = (CGFloat)row_cell_width;
+      else if (bar_item->has_const_width)
+        width_override = (CGFloat)bar_item->custom_width;
+
+      bar_item_calculate_bounds_with_override(bar_item,
+                                              (CGFloat)item_height,
+                                              0,
+                                              (CGFloat)item_y,
+                                              width_override       );
+
+      uint32_t display_width = row_cell_width > 0
+                               ? row_cell_width
+                               : bar_item_get_length(bar_item, true);
+
+      uint32_t advance = row_cell_width > 0
+                         ? row_cell_width
+                         : (bar_item->background.padding_right
+                            + bar_item->background.padding_left
+                            + bar_item_get_length(bar_item, false));
+
+      if (place && popup->adid > 0) {
+        CGRect frame = {{popup->anchor.x + item_x,
+                         popup->anchor.y + y},
+                        {display_width,
+                         item_height             }  };
+
+        window_set_frame(bar_item_get_window(bar_item, popup->adid), frame);
+      }
+
+      if (place && bar_item->popup.drawing)
+        popup_anchor_nested_for_item(popup, bar_item, bar);
+
+      x += advance;
+    }
   }
 
-  for (int j = 0; j < popup->num_items; j++) {
-    struct bar_item* bar_item = popup->items[j];
-    if (!bar_item->drawing) continue;
-    if (bar_item->type == BAR_COMPONENT_GROUP) continue;
-
-    uint32_t row = item_rows[j];
-    if (row != current_row) {
-      y += row_heights[current_row] + popup->cell_padding;
-      current_row = row;
-      col_in_row = 0;
-      x = x_inset;
-      if (has_image) {
-        int64_t centered = ((int64_t)width - (int64_t)row_widths[current_row]) / 2;
-        x = centered > 0 ? (uint32_t)centered : 0;
-      }
-    } else if (!first_visible && col_in_row > 0) {
-      x += popup->cell_padding;
-    }
-    first_visible = false;
-
-    uint32_t n = row_item_counts[current_row];
-    uint32_t row_cell_width = 0;
-    if (has_cell_width && n > 0) {
-      if (popup->fill_row) {
-        int64_t filled = (int64_t)content_width
-                         - (int64_t)(n - 1) * (int64_t)popup->cell_padding;
-        row_cell_width = filled > 0 ? (uint32_t)(filled / (int64_t)n) : 0;
-      } else {
-        row_cell_width = popup->cell_width;
-      }
-    }
-
-    uint32_t item_height = row_heights[current_row];
-    uint32_t item_x = max((int)x + (has_cell_width ? 0
-                          : bar_item->background.padding_left), 0);
-    uint32_t item_y = item_height / 2;
-
-    // Grid basis is row_cell_width whenever set, const or not (-1: no
-    // override, item const applies); intentional delta vs HEAD for the
-    // cell_width+const combo, grid coherence wins. No item mutation.
-    CGFloat width_override = -1;
-    if (row_cell_width > 0)
-      width_override = (CGFloat)row_cell_width;
-    else if (bar_item->has_const_width)
-      width_override = (CGFloat)bar_item->custom_width;
-
-    bar_item_calculate_bounds_with_override(bar_item,
-                                            (CGFloat)item_height,
-                                            0,
-                                            (CGFloat)item_y,
-                                            width_override       );
-
-    uint32_t display_width = row_cell_width > 0
-                             ? row_cell_width
-                             : bar_item_get_length(bar_item, true);
-
-    uint32_t advance = row_cell_width > 0
-                       ? row_cell_width
-                       : (bar_item->background.padding_right
-                          + bar_item->background.padding_left
-                          + bar_item_get_length(bar_item, false));
-
-    if (place && popup->adid > 0) {
-      CGRect frame = {{popup->anchor.x + item_x,
-                       popup->anchor.y + y},
-                      {display_width,
-                       item_height             }  };
-
-      window_set_frame(bar_item_get_window(bar_item, popup->adid), frame);
-    }
-
-    if (place && bar_item->popup.drawing)
-      popup_anchor_nested_for_item(popup, bar_item, bar);
-
-    x += advance;
-    col_in_row++;
-  }
-
-  if (row_count > 0) y += row_heights[current_row];
+  if (row_count > 0) y += rows[row_count - 1].height;
 
   if (!has_image) {
     width = max_row_width + 2 * popup->background.border_width;
@@ -346,8 +331,12 @@ static void popup_calculate_horizontal_bounds(struct popup* popup, struct bar* b
   *width_inout = width;
 }
 
+
 static void popup_calculate_bounds_pass(struct popup* popup, struct bar* bar, bool place) {
-  uint32_t y = popup->background.border_width;
+  // chin insets the content from the top edge (de1dd3c intent: shift the
+  // body down, leaving a seam under the anchored item); it is not extra
+  // height appended at the bottom.
+  uint32_t y = popup->background.border_width + popup->chin;
   uint32_t x = 0;
   uint32_t width = 0;
 
@@ -426,7 +415,6 @@ static void popup_calculate_bounds_pass(struct popup* popup, struct bar* bar, bo
                      bar_item->group->bounds                           );
   }
 
-  y += popup->chin;
   y += popup->background.border_width;
 
   popup->background.bounds.size.width = width;
@@ -460,8 +448,10 @@ static void popup_create_window(struct popup* popup) {
                                       {popup->background.bounds.size.width,
                                        popup->background.bounds.size.height}});
 
-  window_disable_shadow(&popup->window);
-  window_set_blur_radius(&popup->window, popup->blur_radius);
+  if (popup->window.id) {
+    window_disable_shadow(&popup->window);
+    window_set_blur_radius(&popup->window, popup->blur_radius);
+  }
   popup->needs_ordering = true;
 }
 
@@ -554,7 +544,12 @@ uint32_t popup_get_target_adid(struct popup* popup) {
   // the stack. Same result as the old recursion for chains under the bound.
   struct popup* current = popup;
   for (int depth = 0; current && depth < 64; depth++) {
-    if (current->target_adid > 0) return current->target_adid;
+    // target_adid is set on hover/click and survives display changes that
+    // destroy its bar; a dead target would never be redrawn or closed again.
+    if (current->target_adid > 0
+        && bar_manager_find_bar_by_adid(&g_bar_manager, current->target_adid)) {
+      return current->target_adid;
+    }
     if (!current->host || !current->host->parent) break;
     current = &current->host->parent->popup;
   }
@@ -593,16 +588,18 @@ void popup_draw(struct popup* popup) {
   if (!window_apply_frame(&popup->window, false) && !popup->host->needs_update)
     return;
 
-  CGContextClearRect(popup->window.surface->context, popup->background.bounds);
-
   window_assign_mouse_tracking_area(&popup->window, popup->window.frame);
 
-  bool shadow = popup->background.shadow.enabled;
-  popup->background.shadow.enabled = false;
-  background_draw(&popup->background, popup->window.surface->context);
-  popup->background.shadow.enabled = shadow;
+  if (popup->window.surface && popup->window.surface->context) {
+    CGContextClearRect(popup->window.surface->context, popup->background.bounds);
 
-  CGContextFlush(popup->window.surface->context);
+    bool shadow = popup->background.shadow.enabled;
+    popup->background.shadow.enabled = false;
+    background_draw(&popup->background, popup->window.surface->context);
+    popup->background.shadow.enabled = shadow;
+
+    CGContextFlush(popup->window.surface->context);
+  }
   window_flush(&popup->window);
 
   if (popup->needs_ordering) {

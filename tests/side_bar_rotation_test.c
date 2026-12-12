@@ -41,6 +41,8 @@ static struct bar_item* add_geo_item(const char* label, int padding_left,
 
 static bool near(CGFloat a, CGFloat b) { return fabs((double)a - (double)b) < 0.5; }
 
+static bool test_animation_update(void* target, int value) { return false; }
+
 int main(void) {
   bar_manager_init(&g_bar_manager);
   g_bar_manager.position = BAR_SIDE_LEFT;
@@ -73,9 +75,11 @@ int main(void) {
          "a positive rotation turns right into up");
 
   /* Output geometry through bar_calculate_bounds (finding 2). Vertical
-     solver: cross_inset is background padding_left, the window x carries
-     cross_inset minus the shadow term, and items stack along y by extent
-     plus the previous item's padding_right. HEAD left_right
+     rotated solver: cross_inset is background padding_left and is the window
+     x (no shadow across the strip), the shadow sits on the stack axis
+     (origin.y shifted up by shadow.x, height grown by both extents), and
+     items stack along y by extent plus the previous item's padding_right.
+     HEAD left_right
      (src/bar.c:424,485-487) inits the left stack at max(bar padding_left,0)
      then adds each item's own padding_left; the unified solver preserves
      this pre-step, so the first item sits at bar padding + own padding. */
@@ -121,18 +125,24 @@ int main(void) {
   struct window* win_b = geo_b->windows[0];
   struct window* win_c = geo_c->windows[0];
   struct window* win_d = geo_d->windows[0];
-  expect(near(win_a->origin.y,
-              bar.window.origin.y + g_bar_manager.background.padding_left
-              + geo_a->background.padding_left),
-         "vertical first item starts at bar padding plus own padding_left");
-  expect(near(win_a->origin.x, 100 + 7 - shadow_a.x),
-         "vertical first item x is cross inset minus shadow");
-  expect(near(win_a->frame.size.width, 34 + shadow_a.x + shadow_a.y),
-         "vertical first item width holds thickness plus shadow");
-  expect(near(win_a->frame.size.height, len_a),
-         "vertical first item height is its rotated length");
-  expect(near(win_b->origin.y, win_a->origin.y + len_a + 5),
-         "vertical stack advances by extent plus padding_right");
+  /* Rotated frames keep the shadow on the stack axis: width is the bare
+     thickness, height is length plus both shadow extents, and origin.y is
+     shifted up by shadow.x so the content starts at the stack position. */
+  CGFloat content_a = bar.window.origin.y + g_bar_manager.background.padding_left
+                      + geo_a->background.padding_left;
+  expect(near(win_a->origin.y + shadow_a.x, content_a),
+         "vertical first item content starts at bar padding plus own padding_left");
+  expect(near(win_a->origin.x, 100 + 7),
+        "vertical first item x is the cross inset");
+  expect(near(win_a->frame.size.width, 34),
+        "vertical rotated width is the bare strip thickness");
+  expect(near(win_a->frame.size.height, len_a + shadow_a.x + shadow_a.y),
+        "vertical rotated height holds length plus both shadow extents");
+  expect(win_a->origin.y + win_a->frame.size.height
+         >= content_a + len_a + shadow_a.y,
+         "vertical rotated frame keeps the trailing shadow inside");
+  expect(near(win_b->origin.y, win_a->origin.y + shadow_a.x + len_a + 5),
+        "vertical stack advances by extent plus padding_right");
   expect(near(win_b->origin.x, 100 + 7), "vertical second item x has no shadow term");
   expect(near(win_c->origin.y,
               win_b->origin.y + len_b + geo_b->background.padding_right
@@ -177,20 +187,16 @@ int main(void) {
          "horizontal advance after const item is custom width minus padding_left");
 
 
-  /* HEAD const width: HEAD top_bottom had a literal const branch
-     (git show HEAD:src/bar.c ~387-397) and advanced by custom_width, while
-     the frame kept display length get_length(true). HEAD left_right advance
-     (~530-533) had no literal const branch, but it advanced by
+  /* Const width across bases. Merge-base (6284ee8 bar.c:411-423) had
+     explicit has_const_width branches on the left_right advance; the branch
+     HEAD (0ca2f7e bar.c:530-533) removed them and advances by
      bar_item_display_height from bar_item_side_extents(bar_item, rotated,
-     ...), which is bar_item_get_length(bar_item, true): that call returns
-     custom_width when custom_width > content length (bar_item.c
-     bar_item_get_length). So a side const item stepped by custom width when
-     custom exceeded content, via get_length(true), not a const branch.
-     Current solver: horizontal advance is get_length(false) (a const item
-     below content steps by custom_width while the frame keeps display
-     length), vertical advance is the same side_extents along value on the
-     get_length(true) basis, so it honors const width exactly when
-     custom_width > content. */
+     ...) = bar_item_get_length(bar_item, true), which returns custom_width
+     only when it exceeds content length. The current solver intentionally
+     keeps the branch HEAD behavior for a vertical bar (advance = along) and
+     the HEAD top_bottom get_length(false) basis for a horizontal one, where
+     a const item below content length steps by custom_width while the frame
+     keeps display length. */
   struct bar_item* geo_e = add_geo_item("ABCDE", 2, 4);
   int64_t content_e = bar_item_get_length(geo_e, false);
   geo_e->custom_width = content_e - 1;
@@ -399,9 +405,9 @@ int main(void) {
               + cen_cr1->background.padding_left),
          "vertical center-right anchor equals center anchor");
 
-  /* Vertical y_offset (src/bar.c:346-350): frame y subtracts
-     max(-y_offset,0) and frame height adds abs(y_offset). Twin items in
-     the left stack isolate the term from earlier stack position. */
+  /* Rotated y_offset: local y carries y_offset and rotation maps it to
+     the cross axis, so the reserve lands on frame width, not height, and
+     frame y is not shifted. Twin items isolate the term. */
   g_bar_manager.label_rotation = 90;
   struct bar_item* vy1 = add_geo_item("AB", 1, 4);
   struct bar_item* vy2 = add_geo_item("ABC", 2, 0);
@@ -416,10 +422,12 @@ int main(void) {
   struct window* win_vy2 = vy2->windows[0];
   expect(near(win_vy2->origin.y - win_vy1->origin.y,
               (CGFloat)(len_vy1 + vy1->background.padding_right
-                        + vy2->background.padding_left) - 6),
-         "vertical y_offset shifts frame y by -max(-y_offset,0)");
-  expect(near(win_vy2->frame.size.height, len_vy2 + 6),
-         "vertical y_offset adds abs(y_offset) to frame height");
+                        + vy2->background.padding_left)),
+         "rotated y_offset does not shift frame y");
+  expect(near(win_vy2->frame.size.height, len_vy2),
+         "rotated y_offset adds nothing to frame height");
+  expect(near(win_vy2->frame.size.width, win_vy1->frame.size.width + 6),
+         "rotated y_offset reserves abs(y_offset) on frame width");
   expect(near(win_vy1->frame.size.height, len_vy1),
          "vertical item without y_offset keeps frame height length");
 
@@ -624,7 +632,122 @@ int main(void) {
   expect(near(vy1->windows[0]->frame.size.width, 1),
          "side item cross width is the capped strip thickness");
 
+
+  /* Group brackets on a rotated side bar: the group solver already produces
+     y-oriented bounds (vertical branch), which is why the draw path must not
+     rotate a BAR_COMPONENT_GROUP window a second time. Headless tests cannot
+     observe the CGContext transform, so assert the solver output it would
+     double-transform. */
+  g_bar_manager.position = BAR_SIDE_LEFT;
+  g_bar_manager.label_rotation = 90;
+  bar.window.frame.size = (CGSize) { 34, 600 };
+
+  struct bar_item* bracket = add_geo_item("", 0, 0);
+  bracket->type = BAR_COMPONENT_GROUP;
+  bracket->group = group_create();
+  group_add_member(bracket->group, bracket);
+  struct bar_item* group_member = add_geo_item("AB", 2, 3);
+  group_add_member(bracket->group, group_member);
+
+  group_calculate_bounds(bracket->group, &bar,
+                         (uint32_t)(g_bar_manager.background.bounds.size.height / 2),
+                         true);
+  expect(bracket->group->bounds.size.height > 0
+         && near(bracket->group->bounds.origin.y,
+                 group_member->windows[0]->origin.y
+                 - group_member->background.padding_left),
+         "vertical group bounds are y-oriented from the member window");
+
+
+  /* -90 (270): extents swap like 90, but the leading shadow is shadow_y
+     (trailing local extent) and the frame shift follows it. geo_a has
+     shadow_x=4, shadow_y=0, so origin.y + shadow_y is the stack position.
+     The setter additionally rejects non-quarter turns and normalizes. */
+  g_bar_manager.position = BAR_SIDE_LEFT;
+  g_bar_manager.label_rotation = -90;
+  bar.window.frame.size = (CGSize) { 34, 600 };
+
+  struct bar_geometry neg90 = bar_manager_resolve_geometry(&g_bar_manager, &bar);
+  expect(neg90.rotated && neg90.rotation == 270,
+         "minus 90 normalizes to 270 and counts as rotated");
+
+  bar_calculate_bounds(&bar);
+  expect(near(win_a->frame.size.height, len_a + shadow_a.x + shadow_a.y),
+         "minus 90 frame height holds length plus both shadow extents");
+  expect(near(win_a->origin.y + shadow_a.y,
+              bar.window.origin.y + g_bar_manager.background.padding_left
+              + geo_a->background.padding_left),
+         "minus 90 leading shadow margin is shadow_y");
+
+  expect(!bar_manager_set_label_rotation(&g_bar_manager, 45)
+         && g_bar_manager.label_rotation == -90,
+         "45 degree rotation rejected unchanged");
+  expect(!bar_manager_set_label_rotation(&g_bar_manager, 180),
+         "180 degree rotation rejected");
+  expect(bar_manager_set_label_rotation(&g_bar_manager, -90)
+         && g_bar_manager.label_rotation == 270,
+         "minus 90 setter normalizes to 270");
+  expect(bar_manager_set_label_rotation(&g_bar_manager, 450)
+         && g_bar_manager.label_rotation == 90,
+         "450 setter normalizes to 90");
+  expect(bar_manager_set_label_rotation(&g_bar_manager, 360)
+         && g_bar_manager.label_rotation == 0,
+         "360 setter normalizes to 0");
+  /* Inverse rotation for pointer events: bar_rotation_local_point must
+     undo the draw transform about the window centre, reusing its origin_x.
+     geo_a: shadow_x=4, shadow_y=0, so origin_x=-2. */
+  win_a->frame.size = (CGSize) { 34, len_a + shadow_a.x + shadow_a.y };
+  double tx = len_a / 2. - 2.;
+  double ty = bar_item_get_height(geo_a) / 2.;
+  CGPoint centre = { win_a->frame.size.width / 2.,
+                     win_a->frame.size.height / 2. };
+
+  g_bar_manager.label_rotation = 90;
+  struct bar_geometry geo90 = bar_manager_resolve_geometry(&g_bar_manager, &bar);
+  CGPoint at90_down = bar_rotation_local_point(geo_a, win_a, &geo90,
+                                               (CGPoint) { centre.x, centre.y + 10 });
+  CGPoint at90_right = bar_rotation_local_point(geo_a, win_a, &geo90,
+                                                (CGPoint) { centre.x + 10, centre.y });
+  expect(near(at90_down.x, tx + 10) && near(at90_down.y, ty),
+         "at 90 a window-down point maps to local +x");
+  expect(near(at90_right.x, tx) && near(at90_right.y, ty - 10),
+         "at 90 a window-right point maps to local -y");
+
+  g_bar_manager.label_rotation = -90;
+  struct bar_geometry geo270 = bar_manager_resolve_geometry(&g_bar_manager, &bar);
+  CGPoint at270_down = bar_rotation_local_point(geo_a, win_a, &geo270,
+                                                (CGPoint) { centre.x, centre.y + 10 });
+  CGPoint at270_right = bar_rotation_local_point(geo_a, win_a, &geo270,
+                                                 (CGPoint) { centre.x + 10, centre.y });
+  expect(near(at270_down.x, tx - 10) && near(at270_down.y, ty),
+         "at 270 a window-down point maps to local -x");
+  expect(near(at270_right.x, tx) && near(at270_right.y, ty + 10),
+         "at 270 a window-right point maps to local +y");
+
+  char saved_slot = geo_a->position;
+  geo_a->position = SLOT_POPUP;
+  CGPoint popup_point = bar_rotation_local_point(geo_a, win_a, &geo90,
+                                                 (CGPoint) { centre.x, centre.y + 10 });
+  expect(near(popup_point.x, centre.x) && near(popup_point.y, centre.y + 10),
+         "popup members are exempt from the inverse rotation");
+  geo_a->position = saved_slot;
+
+
+  /* Keep one animation live across bar_manager_destroy: removing items
+     cancels animations, so the animator must still be alive at that point
+     (ASan catches the old destroy-first order). The animation is appended
+     directly to avoid creating a display link in a test. */
+  struct animation* live = animation_create();
+  animation_setup(live, group_member, test_animation_update, 0, 1, 100,
+                  INTERP_FUNCTION_LINEAR);
+  g_bar_manager.animator.animations
+    = realloc(g_bar_manager.animator.animations, sizeof(struct animation*));
+  g_bar_manager.animator.animations[0] = live;
+  g_bar_manager.animator.animation_count = 1;
+  bar_manager_destroy(&g_bar_manager);
+
   printf("length=%lld height=%lld direction=%s %s side-rotation\n",
+
          (long long)length, (long long)height,
          right.y > 0.9 ? "up" : "down",
          failures ? "FAIL" : "PASS");

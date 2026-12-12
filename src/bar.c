@@ -164,13 +164,43 @@ static void bar_check_for_clip_updates(struct bar* bar) {
   }
 }
 
+// Inverse of the draw transform in bar_draw, for pointer events on a
+// rotated item. Forward: translate to the window centre, rotate by
+// geometry->rotation, translate by (-(origin_x + length/2), -height/2),
+// then draw local point q. So q = T + R(-theta) * (p - C) with
+// T = (origin_x + length/2, height/2) and C the window centre.
+// At 90 R(-90) maps (dx, dy) to (dy, -dx); at 270 R(-270) maps it to
+// (-dy, dx). origin_x is the draw path's (shadow_y - shadow_x)/2.
+CGPoint bar_rotation_local_point(struct bar_item* bar_item, struct window* window, const struct bar_geometry* geometry, CGPoint point_in_window) {
+  if (!geometry->rotated
+      || bar_item->position == SLOT_POPUP
+      || bar_item->type == BAR_COMPONENT_GROUP) {
+    return point_in_window;
+  }
+
+  double length = bar_item_get_length(bar_item, true);
+  double height = bar_item_get_height(bar_item);
+  CGPoint shadow_offsets = bar_item_calculate_shadow_offsets(bar_item);
+  double origin_x = (max(shadow_offsets.y, 0) - max(shadow_offsets.x, 0)) / 2.;
+  double tx = origin_x + length / 2.;
+  double ty = height / 2.;
+  double dx = point_in_window.x - window->frame.size.width / 2.;
+  double dy = point_in_window.y - window->frame.size.height / 2.;
+
+  if (geometry->rotation == 270)
+    return (CGPoint) { tx - dy, ty + dx };
+  return (CGPoint) { tx + dy, ty - dx };
+}
+
 void bar_draw(struct bar* bar, bool forced) {
   if (bar->sid < 1 || bar->adid < 1) return;
 
   if (g_bar_manager.might_need_clipping)
     bar_check_for_clip_updates(bar);
 
-  if (g_bar_manager.bar_needs_update) {
+  if (g_bar_manager.bar_needs_update
+      && bar->window.surface
+      && bar->window.surface->context) {
     struct background background = g_bar_manager.background;
     background.bounds = bar->window.frame;
     background.bounds.origin.y -= background.y_offset;
@@ -222,28 +252,39 @@ void bar_draw(struct bar* bar, bool forced) {
     // resolved from their entered and exited events.
     window_assign_mouse_tracking_area(window, window->frame);
 
+    // A refused window has no surface, and a zero-size surface has no
+    // context; nothing can be drawn into either.
+    if (!window->surface || !window->surface->context) continue;
     CGContextRef item_context = window->surface->context;
     CGContextClearRect(item_context, window->frame);
 
     // Popup members are laid out unrotated by the popup grid, and the
     // rotation origin uses the bar strip, not the popup cell, so only bar
     // items rotate.
-    if (geometry.rotated && bar_item->position != SLOT_POPUP) {
+    if (geometry.rotated
+        && bar_item->position != SLOT_POPUP
+        && bar_item->type != BAR_COMPONENT_GROUP) {
       // The item is laid out unrotated and then turned around its own centre,
-      // so a label runs along the strip instead of across it. The cross
-      // offset matches the solver: centred in the strip, shadow included;
-      // the cross inset itself is carried by the stored window origin.
+      // so a label runs along the strip instead of across it. The frame
+      // carries both shadow extents on the stack axis (see the
+      // solver), so inset by their difference to keep content and shadow
+      // exactly inside; the cross axis centres through the rotation itself.
       double length = bar_item_get_length(bar_item, true);
       double height = bar_item_get_height(bar_item);
       CGPoint shadow_offsets = bar_item_calculate_shadow_offsets(bar_item);
-      double origin_x = max((geometry.thickness - height) / 2., 0.)
-                        + max(shadow_offsets.x, 0.);
+      double shadow_x = max(shadow_offsets.x, 0);
+      double shadow_y = max(shadow_offsets.y, 0);
+      // Invariant across 90/270: at 270 the content reaches the frame top
+      // from its trailing edge, which yields the same inset formula; the
+      // sign-aware part is leading_shadow in the solver (shadow_y at 270),
+      // where the frame origin shifts up by the leading extent.
+      double origin_x = (shadow_y - shadow_x) / 2.;
 
       CGContextSaveGState(item_context);
       CGContextTranslateCTM(item_context, window->frame.size.width / 2.,
                                           window->frame.size.height / 2.);
       CGContextRotateCTM(item_context,
-                         g_bar_manager.label_rotation * M_PI / 180.);
+                         geometry.rotation * M_PI / 180.);
       CGContextTranslateCTM(item_context, -(origin_x + length / 2.),
                                           -height / 2.);
       bar_item_draw(bar_item, item_context);
@@ -257,8 +298,9 @@ void bar_draw(struct bar* bar, bool forced) {
     if (!resized) window_flush(window);
   }
 
-  if (g_bar_manager.bar_needs_update) {
-    CGContextFlush(bar->window.surface->context);
+  if (g_bar_manager.bar_needs_update && bar->window.surface) {
+    if (bar->window.surface->context)
+      CGContextFlush(bar->window.surface->context);
     window_flush(&bar->window);
   }
 }
@@ -334,25 +376,47 @@ static void bar_layout_stack(struct bar* bar, const struct bar_geometry* geometr
     CGRect frame;
     if (vertical) {
       int64_t content_height = (int64_t)bar_item_get_height(bar_item);
-      CGFloat content_x = max((geometry->thickness - cross) / 2., 0.)
-                          + shadow_x;
+      CGFloat shadow_y = max(shadow_offsets.y, 0);
+      CGFloat content_x;
+      if (geometry->rotated) {
+        // Rotated, local x runs along the stack, so BOTH shadow extents
+        // belong there and the window width is the bare strip thickness
+        // (plus the y_offset reserve, below). The cross axis centres
+        // automatically by the rotation. At 270 local +x runs down the
+        // stack, so the leading shadow is shadow_y, not shadow_x. Local y
+        // (carrying y_offset) maps to the cross
+        // axis, so y_offset reserves width, not height: at 90 a positive
+        // offset shifts content -x, at 270 it shifts +x.
+        CGFloat leading_shadow = geometry->rotation == 270 ? shadow_y : shadow_x;
+        CGFloat cross_shift = geometry->rotation == 270
+                              ? max(-bar_item->y_offset, 0)
+                              : max(bar_item->y_offset, 0);
+        content_x = 0;
+        frame = (CGRect) {{bar->window.origin.x + geometry->cross_inset - cross_shift,
+                           bar->window.origin.y + *next_position - leading_shadow},
+                          {geometry->thickness + (CGFloat)abs(bar_item->y_offset),
+                           along + shadow_x + shadow_y}};
+      } else {
+        content_x = max((geometry->thickness - cross) / 2., 0.) + shadow_x;
+
+        // The shadow is drawn outside the content, so the window has to be
+        // wide enough to hold it or the strip edge clips it. The cross inset
+        // is carried by the window origin; content_x holds centring and
+        // shadow. Centring clamps at >= 0 together with cross_inset/thickness
+        // in bar_manager_resolve_geometry: intentional delta vs HEAD raw
+        // negative padding, prevents negative-origin artifacts with CGFloat
+        // bounds.
+        frame = (CGRect) {{bar->window.origin.x + geometry->cross_inset - shadow_x,
+                           bar->window.origin.y + *next_position
+                           - max(-bar_item->y_offset, 0)},
+                          {geometry->thickness + shadow_offsets.x
+                           + shadow_offsets.y,
+                           along + (CGFloat)abs(bar_item->y_offset)}};
+      }
       bar_item_calculate_bounds(bar_item,
                                 (CGFloat)content_height,
                                 content_x,
                                 (CGFloat)content_height / 2.);
-
-      // The shadow is drawn outside the content, so the window has to be wide
-      // enough to hold it or the strip edge clips it. The cross inset is
-      // carried by the window origin; content_x holds centring and shadow.
-      // Centring clamps at >= 0 together with cross_inset/thickness in
-      // bar_manager_resolve_geometry: intentional delta vs HEAD raw negative
-      // padding, prevents negative-origin artifacts with CGFloat bounds.
-      frame = (CGRect) {{bar->window.origin.x + geometry->cross_inset - shadow_x,
-                         bar->window.origin.y + *next_position
-                         - max(-bar_item->y_offset, 0)},
-                        {geometry->thickness + shadow_offsets.x
-                         + shadow_offsets.y,
-                         along + (CGFloat)abs(bar_item->y_offset)}};
     } else {
       bar_item_calculate_bounds(bar_item,
                                 bar->window.frame.size.height
@@ -521,6 +585,7 @@ static void bar_create_window(struct bar* bar) {
   window_init(&bar->window);
   window_open(&bar->window, bar_get_frame(bar));
   window_assign_mouse_tracking_area(&bar->window, bar->window.frame);
+  if (!bar->window.id) return;
   window_set_blur_radius(&bar->window, g_bar_manager.blur_radius);
   if (!g_bar_manager.shadow) window_disable_shadow(&bar->window);
 }

@@ -71,7 +71,10 @@ uint64_t *display_space_list(uint32_t did, int *count) {
   if (!uuid) return NULL;
 
   CFArrayRef display_spaces_ref = SLSCopyManagedDisplaySpaces(g_connection);
-  if (!display_spaces_ref) return NULL;
+  if (!display_spaces_ref) {
+    CFRelease(uuid);
+    return NULL;
+  }
 
   uint64_t *space_list = NULL;
   int display_spaces_count = CFArrayGetCount(display_spaces_ref);
@@ -320,6 +323,7 @@ void begin_receiving_brightness_events() {
       DisplayServicesRegisterForBrightnessChangeNotifications(did, did, (void*)brightness_handler);
     }
   }
+  free(result);
 }
 
 void display_serialize(FILE* rsp) {

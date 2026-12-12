@@ -220,8 +220,8 @@ static void animator_remove(struct animator* animator, struct animation* animati
 }
 
 void animator_cancel_locked(struct animator* animator, void* target, animator_function* function) {
-  struct animation* remove[animator->animation_count];
-  memset(remove, 0, animator->animation_count);
+  // VLA bound must be >= 1: this runs on the hot ANIMATE path with count 0.
+  struct animation* remove[max(animator->animation_count, 1)];
   uint32_t remove_count = 0;
 
   for (int i = 0; i < animator->animation_count; i++) {
@@ -241,8 +241,7 @@ void animator_cancel_locked(struct animator* animator, void* target, animator_fu
 bool animator_cancel(struct animator* animator, void* target, animator_function* function) {
   bool needs_update = false;
 
-  struct animation* remove[animator->animation_count];
-  memset(remove, 0, animator->animation_count);
+  struct animation* remove[max(animator->animation_count, 1)];
   uint32_t remove_count = 0;
 
   for (int i = 0; i < animator->animation_count; i++) {
@@ -282,8 +281,7 @@ void animator_cancel_within(struct animator* animator, void* start, size_t size)
 
 bool animator_update(struct animator* animator, uint64_t time) {
   bool needs_refresh = false;
-  struct animation* remove[animator->animation_count];
-  memset(remove, 0, animator->animation_count);
+  struct animation* remove[max(animator->animation_count, 1)];
   uint32_t remove_count = 0;
 
   for (uint32_t i = 0; i < animator->animation_count; i++) {
@@ -305,16 +303,16 @@ bool animator_update(struct animator* animator, uint64_t time) {
 }
 
 void animator_destroy(struct animator* animator) {
-  if (animator->animation_count > 0) {
-    if (animator->display_link)
-      CVDisplayLinkStop(animator->display_link);
-    CVDisplayLinkRelease(animator->display_link);
-    animator->display_link = NULL;
+  // Always: the link can be live with no animations left after the last
+  // animator_update, and release must never see a dangling pointer.
+  animator_destroy_display_link(animator);
 
-    for (int i = 0; i < animator->animation_count; i++) {
-      animation_destroy(animator->animations[i]);
-    }
+  for (int i = 0; i < animator->animation_count; i++) {
+    animation_destroy(animator->animations[i]);
   }
 
   if (animator->animations) free(animator->animations);
+  // Leave the animator usable-looking: callers may still cancel within it.
+  animator->animations = NULL;
+  animator->animation_count = 0;
 }

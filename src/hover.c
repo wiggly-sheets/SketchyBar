@@ -41,10 +41,19 @@ static bool bar_manager_cursor_surface(struct bar_manager* bar_manager, CGPoint*
       *popup_out = bar_manager_get_popup_by_wid(bar_manager, wid);
 
     struct bar_item* bar_item = NULL;
+    struct window* item_window = NULL;
     if (!*bar_out && !*popup_out)
-      bar_item = bar_manager_get_item_by_wid(bar_manager, wid, NULL);
-    if (bar_item && bar_item->parent)
+      bar_item = bar_manager_get_item_by_wid(bar_manager, wid, &item_window);
+    if (bar_item && bar_item->parent) {
       *popup_out = &bar_item->parent->popup;
+    } else if (bar_item && item_window) {
+      // Item windows overflow the bar frame (shadow, y_offset reserve), so
+      // the point-in-bar fallback below can miss them; resolve the bar from
+      // the item window's arrangement index instead.
+      uint32_t adid = bar_item_get_window_adid(bar_item, item_window);
+      if (adid > 0)
+        *bar_out = bar_manager_find_bar_by_adid(bar_manager, adid);
+    }
   }
 
   if (!*bar_out && !*popup_out) {
@@ -76,7 +85,9 @@ static struct popup* bar_manager_popup_bridge_at_point(struct bar_manager* bar_m
     struct popup* popup = &bar_item->popup;
     if (popup->adid < 1) continue;
 
-    struct window* host = bar_item_get_window(bar_item, popup->adid);
+    // Peek, not get: this polling path must not create a window for an
+    // adid whose bar is gone.
+    struct window* host = bar_item_peek_window(bar_item, popup->adid);
     if (!host) continue;
 
     CGRect popup_frame = { popup->window.origin, popup->window.frame.size };
@@ -102,15 +113,13 @@ static struct popup* bar_manager_popup_bridge_at_point(struct bar_manager* bar_m
 }
 
 // No window of ours reports the pointer leaving the bridge, so poll the
-// cursor while it rests there.
-static CFRunLoopTimerRef g_bridge_timer = NULL;
-static CFRunLoopTimerContext g_bridge_timer_context = { 0, NULL, NULL, NULL, NULL };
-
-static void bar_manager_bridge_watch_stop(void) {
-  if (!g_bridge_timer) return;
-  CFRunLoopTimerInvalidate(g_bridge_timer);
-  CFRelease(g_bridge_timer);
-  g_bridge_timer = NULL;
+// cursor while it rests there. The timer lives in bar_manager (one per
+// manager) so hotload can stop it in bar_manager_destroy.
+void bar_manager_bridge_watch_stop(struct bar_manager* bar_manager) {
+  if (!bar_manager->bridge_timer) return;
+  CFRunLoopTimerInvalidate(bar_manager->bridge_timer);
+  CFRelease(bar_manager->bridge_timer);
+  bar_manager->bridge_timer = NULL;
 }
 
 static void bar_manager_bridge_watch_tick(CFRunLoopTimerRef timer, void* context) {
@@ -121,7 +130,7 @@ static void bar_manager_bridge_watch_tick(CFRunLoopTimerRef timer, void* context
   bool own_window = bar_manager_cursor_surface(bar_manager, &point, &bar, &popup);
 
   if (!own_window && bar_manager_popup_bridge_at_point(bar_manager, point)) return;
-  bar_manager_bridge_watch_stop();
+  bar_manager_bridge_watch_stop(bar_manager);
 
   // The watch only runs while the pointer counts as inside a popup, so a
   // departure to a foreign window is a global exit, even if the popup or its
@@ -134,20 +143,21 @@ static void bar_manager_bridge_watch_tick(CFRunLoopTimerRef timer, void* context
            || bar_manager_mouse_over_any_popup(bar_manager)) {
     bar_manager_handle_mouse_exited_global(bar_manager);
   }
-  windows_unfreeze();
+  // No transaction is opened on this path; windows are unfrozen by the
+  // event or dispatch block that owns it.
 }
 
 static void bar_manager_bridge_watch_start(struct bar_manager* bar_manager) {
-  if (g_bridge_timer) return;
-  g_bridge_timer_context.info = bar_manager;
-  g_bridge_timer = CFRunLoopTimerCreate(NULL,
+  if (bar_manager->bridge_timer) return;
+  bar_manager->bridge_timer_context.info = bar_manager;
+  bar_manager->bridge_timer = CFRunLoopTimerCreate(NULL,
                                         CFAbsoluteTimeGetCurrent() + 0.05,
                                         0.05,
                                         0,
                                         0,
                                         bar_manager_bridge_watch_tick,
-                                        &g_bridge_timer_context       );
-  CFRunLoopAddTimer(CFRunLoopGetMain(), g_bridge_timer, kCFRunLoopCommonModes);
+                                        &bar_manager->bridge_timer_context);
+  CFRunLoopAddTimer(CFRunLoopGetMain(), bar_manager->bridge_timer, kCFRunLoopCommonModes);
 }
 
 // The bar and popup windows sit behind the item and bracket windows that
@@ -175,11 +185,11 @@ static bool bar_manager_global_mouse_exited(struct bar_manager* bar_manager, CGP
   struct popup* popup;
   bool own_window = bar_manager_cursor_surface(bar_manager, point, &bar, &popup);
 
-  if (own_window) bar_manager_bridge_watch_stop();
+  if (own_window) bar_manager_bridge_watch_stop(bar_manager);
   else {
     popup = bar_manager_popup_bridge_at_point(bar_manager, *point);
     if (popup) bar_manager_bridge_watch_start(bar_manager);
-    else bar_manager_bridge_watch_stop();
+    else bar_manager_bridge_watch_stop(bar_manager);
   }
 
   if (!bar && !popup) {
@@ -236,9 +246,10 @@ void bar_manager_handle_mouse_entered_window(struct bar_manager* bar_manager, ui
     if (adid > 0) popup_set_target_adid(&bar_item->popup, adid);
   }
 
-  if (bar_item && own_window)
+  if (bar_item && own_window) {
     bar_manager_global_mouse_entered_from_item(bar_manager, cursor_bar, cursor_popup);
-  bar_manager_handle_mouse_entered(bar_manager, bar_item, window);
+    bar_manager_handle_mouse_entered(bar_manager, bar_item, window);
+  }
 }
 
 void bar_manager_handle_mouse_exited_window(struct bar_manager* bar_manager, uint32_t wid, CGPoint point) {

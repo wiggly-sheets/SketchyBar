@@ -56,15 +56,19 @@ void tooltip_show(struct tooltip* tooltip, struct bar_item* host, CGRect anchor)
                                          SLOT_CENTER              );
 
   window_open(&tooltip->window, (CGRect){origin, {width, height}});
-  window_disable_shadow(&tooltip->window);
-  window_set_level(&tooltip->window, kCGPopUpMenuWindowLevel);
-  window_order(&tooltip->window, NULL, W_ABOVE);
+  if (tooltip->window.id) {
+    window_disable_shadow(&tooltip->window);
+    window_set_level(&tooltip->window, kCGPopUpMenuWindowLevel);
+    window_order(&tooltip->window, NULL, W_ABOVE);
+  }
 
-  CGContextRef context = tooltip->window.surface->context;
-  CGContextClearRect(context, tooltip->window.frame);
-  text_calculate_bounds(&tooltip->text, 0, height / 2);
-  text_draw(&tooltip->text, context);
-  CGContextFlush(context);
+  if (tooltip->window.surface && tooltip->window.surface->context) {
+    CGContextRef context = tooltip->window.surface->context;
+    CGContextClearRect(context, tooltip->window.frame);
+    text_calculate_bounds(&tooltip->text, 0, height / 2);
+    text_draw(&tooltip->text, context);
+    CGContextFlush(context);
+  }
   window_flush(&tooltip->window);
 
   tooltip->host = host;

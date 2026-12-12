@@ -76,6 +76,13 @@ void window_open(struct window* window, CGRect frame) {
   CFRelease(frame_region);
 
   window->id = id;
+  // WindowServer refused the window: keep the struct consistent and leave
+  // id/context/surface at 0/NULL so callers see it as unavailable.
+  if (!window->id) {
+    window->needs_move = false;
+    window->needs_resize = false;
+    return;
+  }
 
   SLSSetWindowResolution(g_connection, window->id, 2.0f);
   SLSSetWindowTags(g_connection, window->id, &set_tags, 64);
@@ -85,7 +92,8 @@ void window_open(struct window* window, CGRect frame) {
   window->context = SLWindowContextCreate(g_connection, window->id, NULL);
   window_clear_background(window);
 
-  CGContextSetInterpolationQuality(window->context, kCGInterpolationNone);
+  if (window->context)
+    CGContextSetInterpolationQuality(window->context, kCGInterpolationNone);
   window->surface = surface_create(window);
   window->needs_move = false;
   window->needs_resize = false;
@@ -130,6 +138,7 @@ void window_clear(struct window* window) {
 }
 
 void window_flush(struct window* window) {
+  if (!window->surface) return;
   surface_flush(window->surface);
 }
 
@@ -204,6 +213,12 @@ static void window_defer_update(struct surface* surface) {
 }
 
 bool window_apply_frame(struct window* window, bool forced) {
+  // A refused window has no surface to draw into or resize.
+  if (!window->id || !window->surface) {
+    window->needs_move = false;
+    window->needs_resize = false;
+    return false;
+  }
   if (window->needs_resize || forced) {
     windows_freeze();
     CFTypeRef frame_region = window_create_region(window, window->frame);
@@ -339,6 +354,7 @@ void windows_set_order_chain(struct window* root,
 }
 
 void window_assign_mouse_tracking_area(struct window* window, CGRect rect) {
+  if (!window->id) return;
   SLSRemoveAllTrackingAreas(g_connection, window->id);
   SLSAddTrackingRect(g_connection, window->id, rect);
 }

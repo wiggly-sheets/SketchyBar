@@ -4,6 +4,7 @@
 #include "animation.h"
 #include "tooltip.h"
 #include "display_selection.h"
+#include "display_layout.h"
 
 struct volume_info;
 
@@ -23,10 +24,17 @@ struct bar_geometry {
   CGFloat thickness;
   CGFloat cross_inset;
   enum bar_side side;
+  // Normalized label rotation in degrees (0..359). Only 90 and 270 swap
+  // the stack extents; other values are rejected by the setter.
+  int rotation;
 };
 
 struct bar_manager {
   CFRunLoopTimerRef clock;
+  // Cursor-bridge poll while the pointer rests between a popup host and the
+  // popup; owned by hover.c.
+  CFRunLoopTimerRef bridge_timer;
+  CFRunLoopTimerContext bridge_timer_context;
 
   bool frozen;
   bool sleeps;
@@ -104,8 +112,12 @@ bool bar_manager_set_shadow(struct bar_manager* bar_manager, bool shadow);
 bool bar_manager_set_font_smoothing(struct bar_manager* bar_manager, bool smoothing);
 bool bar_manager_set_show_in_fullscreen(struct bar_manager* bar_manager, uint32_t selector, bool show_in_fullscreen);
 bool bar_manager_bar_belongs_on_space(struct bar_manager* bar_manager, struct bar* bar, uint64_t dsid);
-bool bar_manager_update_shown(struct bar_manager* bar_manager);
 uint32_t bar_manager_window_level(struct bar_manager* bar_manager, struct bar* bar);
+
+// Defined here (lifetime) and shared with display_layout.c.
+struct bar* bar_manager_create_bar(struct bar_manager* bar_manager, struct display_target target);
+void bar_manager_update_active_displays(struct bar_manager* bar_manager);
+void bar_manager_reset_bar_association(struct bar_manager* bar_manager);
 
 bool bar_manager_set_notch_width(struct bar_manager* bar_manager, uint32_t width);
 bool bar_manager_set_notch_offset(struct bar_manager* bar_manager, uint32_t offset);
@@ -145,7 +157,6 @@ void bar_manager_handle_mouse_scrolled_global(struct bar_manager* bar_manager, i
 void bar_manager_handle_mouse_entered(struct bar_manager* bar_manager, struct bar_item* bar_item, struct window* window);
 void bar_manager_handle_mouse_exited(struct bar_manager* bar_manager, struct bar_item* bar_item);
 void bar_manager_handle_front_app_switch(struct bar_manager* bar_manager, char* info);
-bool bar_manager_handle_space_change(struct bar_manager* bar_manager, bool forced);
 void bar_manager_handle_display_change(struct bar_manager* bar_manager);
 void bar_manager_handle_menu_bar_reveal(struct bar_manager* bar_manager);
 void bar_manager_handle_system_woke(struct bar_manager* bar_manager);
