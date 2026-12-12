@@ -353,6 +353,56 @@ void windows_set_order_chain(struct window* root,
   }
 }
 
+
+
+void windows_order_items(struct window* root, struct bar_item** items, int count, uint32_t adid, int level, bool skip_popup_members) {
+  struct window* previous_window = NULL;
+  struct window* first_window = NULL;
+  // Heap, not stack VLAs: count follows the user-created item count.
+  struct window** chain = malloc(sizeof(struct window*) * (count + 1));
+  struct window** ordered = malloc(sizeof(struct window*) * (count + 1));
+  if (!chain || !ordered) {
+    free(chain);
+    free(ordered);
+    return;
+  }
+  int group_count = 0, item_count = 0;
+
+  for (int i = 0; i < count; i++) {
+    struct bar_item* bar_item = items[i];
+    if (!bar_item) continue;
+    if (skip_popup_members && bar_item->position == SLOT_POPUP) continue;
+
+    struct window* window = bar_item_peek_window(bar_item, adid);
+    if (!window) continue;
+    window_set_level(window, level);
+
+    if (bar_item->type == BAR_COMPONENT_GROUP) {
+      chain[group_count++] = window;
+      continue;
+    }
+
+    if (!first_window) first_window = window;
+    ordered[item_count++] = window;
+    window_order(window, previous_window ? previous_window : root, W_ABOVE);
+    previous_window = window;
+  }
+
+  // Brackets sit between the root and the items, below the first non-group
+  // window (or the root when there is none), never below themselves.
+  for (int i = 0; i < group_count; i++) {
+    if (first_window)
+      window_order(chain[i], first_window, W_BELOW);
+    else
+      window_order(chain[i], root, W_ABOVE);
+  }
+
+  memcpy(chain + group_count, ordered, sizeof(struct window*) * item_count);
+  windows_set_order_chain(root, chain, group_count + item_count);
+  free(chain);
+  free(ordered);
+}
+
 void window_assign_mouse_tracking_area(struct window* window, CGRect rect) {
   if (!window->id) return;
   SLSRemoveAllTrackingAreas(g_connection, window->id);

@@ -41,7 +41,8 @@ uint32_t bar_manager_target_displays(struct bar_manager* bar_manager, struct dis
 
   uint32_t count = 0;
   uint32_t display_count = display_active_display_count();
-  for (uint32_t index = 1; index <= display_count && index <= 32; index++) {
+  // Arrangement indices cap at 31: adid feeds 1 << adid masks elsewhere.
+  for (uint32_t index = 1; index <= display_count && index <= 31; index++) {
     if (!(bar_manager->displays & 1u << (index - 1))) continue;
     targets[count++] = (struct display_target){
       display_arrangement_display_id(index),

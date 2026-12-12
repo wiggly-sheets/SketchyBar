@@ -22,10 +22,18 @@ struct layer* layer_create(uint32_t cid, CGRect bounds) {
   calayer.masksToBounds = NO;
 
   CAContext* context = [[CAContext contextWithCGSConnection:cid options:nil] retain];
-  if (!context) return NULL;
+  if (!context) {
+    [calayer release];
+    return NULL;
+  }
   context.layer = calayer;
 
   struct layer* layer = malloc(sizeof(struct layer));
+  if (!layer) {
+    [context release];
+    [calayer release];
+    return NULL;
+  }
   memset(layer, 0, sizeof(struct layer));
   layer->context = context;
   layer->root = calayer;
@@ -33,6 +41,7 @@ struct layer* layer_create(uint32_t cid, CGRect bounds) {
 }
 
 uint32_t layer_get_context_id(struct layer* layer) {
+  if (!layer || !layer->context) return 0;
   return ((CAContext*)layer->context).contextId;
 }
 

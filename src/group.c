@@ -82,7 +82,7 @@ void group_add_member(struct group* group, struct bar_item* item) {
   }
 }
 
-uint32_t group_get_length(struct group* group, struct bar* bar, bool vertical) {
+static uint32_t group_get_length_ex(struct group* group, struct bar* bar, bool vertical, bool popup_container) {
   int len = group->last_window->origin.x
             + group->last_window->frame.size.width
             + group->last_item->background.padding_right
@@ -90,39 +90,52 @@ uint32_t group_get_length(struct group* group, struct bar* bar, bool vertical) {
             - group->first_window->origin.x;
 
   if (vertical) {
+    // Bar rows carry padding_left/right along the stack; popup rows
+    // stack by cell height only, so popup groups add no along pads.
     len = group->last_window->origin.y
           + group->last_window->frame.size.height
-          + group->last_item->background.padding_right
-          + group->first_item->background.padding_left
           - group->first_window->origin.y;
+    if (!popup_container) {
+      len += group->last_item->background.padding_right
+             + group->first_item->background.padding_left;
+    }
   }
 
   return max(len, 0);
 }
 
+uint32_t group_get_length(struct group* group, struct bar* bar, bool vertical) {
+  return group_get_length_ex(group, bar, vertical, false);
+}
+
 void group_remove_member(struct group* group, struct bar_item* bar_item) {
-  if (group->num_members <= 0) return;
-  struct bar_item* tmp[group->num_members - 1];
-  int count = 0;
-  for (int i = 0; i < group->num_members; i++) {
-    if (group->members[i] == bar_item) continue;
-    tmp[count++] = group->members[i];
+  if (!group_is_item_member(group, bar_item)) return;
+  if (bar_item->group == group) bar_item->group = NULL;
+  if (group->num_members == 1) {
+    free(group->members);
+    group->members = NULL;
+    group->num_members = 0;
+    return;
   }
+  uint32_t index = 0;
+  while (index < group->num_members && group->members[index] != bar_item) index++;
+  group->members = bar_array_remove_at(group->members,
+                                         index,
+                                         group->num_members,
+                                         sizeof(struct bar_item*));
   group->num_members--;
-  group->members = realloc(group->members,
-                           sizeof(struct bar_item*)*group->num_members);
-  memcpy(group->members, tmp, sizeof(struct bar_item*)*group->num_members);
 }
 
 void group_destroy(struct group* group) {
   for (int i = 0; i < group->num_members; i++) {
-    group->members[i]->group = NULL;
+    // A member may have moved to a newer group; only clear our own pointer.
+    if (group->members[i]->group == group) group->members[i]->group = NULL;
   }
   if (group->members) free(group->members);
   free(group);
 }
 
-void group_calculate_bounds(struct group* group, struct bar* bar, uint32_t cross_centre, bool vertical) {
+static void group_calculate_bounds_impl(struct group* group, struct bar* bar, uint32_t cross_centre, bool vertical, bool popup_container) {
   group->first_item = group_get_first_member(group, bar, vertical);
   group->first_window = bar_item_peek_window(group->first_item, bar->adid);
 
@@ -134,16 +147,36 @@ void group_calculate_bounds(struct group* group, struct bar* bar, uint32_t cross
     return;
   }
 
-  uint32_t group_length = group_get_length(group, bar, vertical);
+  uint32_t group_length = group_get_length_ex(group, bar, vertical, popup_container);
   CGPoint shadow_offsets = bar_item_calculate_shadow_offsets(group->members[0]);
 
   if (vertical) {
-    int group_origin_y = group->first_window->origin.y
-                         - group->first_item->background.padding_left;
+    int group_origin_y = group->first_window->origin.y;
+    int cross_origin_x = group->first_window->origin.x;
+    uint32_t cross_width = group->first_window->frame.size.width;
+    if (popup_container) {
+      // Popup rows offset by padding_left and span by display width,
+      // so the bracket cross span is the union of the member frames.
+      int cross_max_x = cross_origin_x + (int)cross_width;
+      for (int i = 1; i < group->num_members; i++) {
+        struct bar_item* member = group->members[i];
+        if (!bar_draws_item(bar, member)) continue;
+        struct window* member_window = bar_item_peek_window(member, bar->adid);
+        if (!member_window) continue;
+        if (member_window->origin.x < cross_origin_x)
+          cross_origin_x = member_window->origin.x;
+        int member_right = member_window->origin.x
+                           + member_window->frame.size.width;
+        if (member_right > cross_max_x) cross_max_x = member_right;
+      }
+      cross_width = max(cross_max_x - cross_origin_x, 0);
+    } else {
+      group_origin_y -= group->first_item->background.padding_left;
+    }
 
-    group->bounds = (CGRect){{group->first_window->origin.x,
+    group->bounds = (CGRect){{cross_origin_x,
                               group_origin_y},
-                             {group->first_window->frame.size.width,
+                             {cross_width,
                               group_length
                               + shadow_offsets.x
                               + shadow_offsets.y}};
@@ -157,7 +190,7 @@ void group_calculate_bounds(struct group* group, struct bar* bar, uint32_t cross
     // overwritten below, so reading them fed group_length back as width.
     // Zero when never set via the setter (bracket collapses, HEAD parity).
     CGFloat bg_width = (CGFloat)background_configured_height(&group->members[0]->background);
-    CGFloat bg_x = max((group->first_window->frame.size.width - bg_width) / 2, 0);
+    CGFloat bg_x = max((group->bounds.size.width - bg_width) / 2, 0);
     background_calculate_bounds(&group->members[0]->background,
                                 bg_x,
                                 max(shadow_offsets.y, 0) + group_length / 2.f,
@@ -181,6 +214,14 @@ void group_calculate_bounds(struct group* group, struct bar* bar, uint32_t cross
                               cross_centre + group->members[0]->y_offset,
                               group_length,
                               background_configured_height(&group->members[0]->background));
+}
+
+void group_calculate_bounds(struct group* group, struct bar* bar, uint32_t cross_centre, bool vertical) {
+  group_calculate_bounds_impl(group, bar, cross_centre, vertical, false);
+}
+
+void group_calculate_bounds_ex(struct group* group, struct bar* bar, uint32_t cross_centre, bool vertical, bool popup_container) {
+  group_calculate_bounds_impl(group, bar, cross_centre, vertical, popup_container);
 }
 
 void group_serialize(struct group* group, char* indent, FILE* rsp) {

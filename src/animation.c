@@ -191,70 +191,68 @@ void animator_add(struct animator* animator, struct animation* animation) {
   if (!animator->display_link) animator_renew_display_link(animator);
 }
 
-static void animator_remove(struct animator* animator, struct animation* animation) {
-  if (animator->animation_count == 1) {
+static void animator_remove_at(struct animator* animator, uint32_t index) {
+  struct animation* animation = animator->animations[index];
+
+  // Mirror the finished path in animation_update: a successor chained
+  // behind a removed animation must run, not stay waiting forever.
+  if (animation->next) {
+    animation->next->previous = NULL;
+    animation->next->waiting = false;
+    animation->next = NULL;
+  }
+  if (animation->previous) {
+    animation->previous->next = NULL;
+    animation->previous = NULL;
+  }
+
+  if (index + 1 < animator->animation_count) {
+    memmove(&animator->animations[index],
+            &animator->animations[index + 1],
+            sizeof(struct animation*)*(animator->animation_count - index - 1));
+  }
+  animator->animation_count--;
+  if (animator->animation_count == 0) {
     free(animator->animations);
     animator->animations = NULL;
-    animator->animation_count = 0;
   } else {
-    struct animation* tmp[animator->animation_count - 1];
-    int count = 0;
-    for (int i = 0; i < animator->animation_count; i++) {
-      if (animator->animations[i] == animation) continue;
-      tmp[count++] = animator->animations[i];
-    }
-    animator->animation_count--;
     animator->animations = realloc(animator->animations,
                                    sizeof(struct animation*)
                                           *animator->animation_count);
-
-    memcpy(animator->animations,
-           tmp,
-           sizeof(struct animation*)*animator->animation_count);
   }
-
-  if (animation->previous) animation->previous->next = NULL;
-  if (animation->next) animation->next->previous = NULL;
-
   animation_destroy(animation);
 }
 
 void animator_cancel_locked(struct animator* animator, void* target, animator_function* function) {
-  // VLA bound must be >= 1: this runs on the hot ANIMATE path with count 0.
-  struct animation* remove[max(animator->animation_count, 1)];
-  uint32_t remove_count = 0;
-
-  for (int i = 0; i < animator->animation_count; i++) {
-    struct animation* animation = animator->animations[i];
+  // Backwards removal re-reads animator->animations each iteration:
+  // removal compacts the array and may realloc it smaller.
+  for (uint32_t i = animator->animation_count; i > 0; i--) {
+    struct animation* animation = animator->animations[i - 1];
     if (animation->locked
         && animation->target == target
         && animation->update_function == function) {
-      remove[remove_count++] = animation;
+      animator_remove_at(animator, i - 1);
     }
-  }
-
-  for (uint32_t i = 0; i < remove_count; i++) {
-    animator_remove(animator, remove[i]);
   }
 }
 
 bool animator_cancel(struct animator* animator, void* target, animator_function* function) {
   bool needs_update = false;
 
-  struct animation* remove[max(animator->animation_count, 1)];
-  uint32_t remove_count = 0;
-
-  for (int i = 0; i < animator->animation_count; i++) {
+  for (uint32_t i = 0; i < animator->animation_count; i++) {
     struct animation* animation = animator->animations[i];
     if (animation->target == target
         && animation->update_function == function) {
       needs_update |= function(animation->target, animation->final_value);
-      remove[remove_count++] = animation;
     }
   }
 
-  for (uint32_t i = 0; i < remove_count; i++) {
-    animator_remove(animator, remove[i]);
+  for (uint32_t i = animator->animation_count; i > 0; i--) {
+    struct animation* animation = animator->animations[i - 1];
+    if (animation->target == target
+        && animation->update_function == function) {
+      animator_remove_at(animator, i - 1);
+    }
   }
 
   return needs_update;
@@ -264,38 +262,27 @@ bool animator_cancel(struct animator* animator, void* target, animator_function*
 // such as those of an item about to be freed, which would otherwise write to
 // it on the next frame.
 void animator_cancel_within(struct animator* animator, void* start, size_t size) {
-  struct animation* remove[max(animator->animation_count, 1)];
-  uint32_t remove_count = 0;
-
-  for (uint32_t i = 0; i < animator->animation_count; i++) {
-    char* target = animator->animations[i]->target;
+  for (uint32_t i = animator->animation_count; i > 0; i--) {
+    char* target = animator->animations[i - 1]->target;
     if (target >= (char*)start && target < (char*)start + size) {
-      remove[remove_count++] = animator->animations[i];
+      animator_remove_at(animator, i - 1);
     }
-  }
-
-  for (uint32_t i = 0; i < remove_count; i++) {
-    animator_remove(animator, remove[i]);
   }
 }
 
 bool animator_update(struct animator* animator, uint64_t time) {
   bool needs_refresh = false;
-  struct animation* remove[max(animator->animation_count, 1)];
-  uint32_t remove_count = 0;
 
   for (uint32_t i = 0; i < animator->animation_count; i++) {
     needs_refresh |= animation_update(animator->animations[i],
                                       time,
                                       animator->clock         );
-
-    if (animator->animations[i]->finished) {
-      remove[remove_count++] = animator->animations[i];
-    }
   }
 
-  for (uint32_t i = 0; i < remove_count; i++) {
-    animator_remove(animator, remove[i]);
+  for (uint32_t i = animator->animation_count; i > 0; i--) {
+    if (animator->animations[i - 1]->finished) {
+      animator_remove_at(animator, i - 1);
+    }
   }
 
   if (animator->animation_count == 0) animator_destroy_display_link(animator);

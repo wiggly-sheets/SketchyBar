@@ -14,14 +14,14 @@ bool bar_draws_item(struct bar* bar, struct bar_item* bar_item) {
     if (!bar_item->drawing || !bar->shown || bar->hidden) return false;
 
     if (((bar_item->associated_display > 0
-          && (!(bar_item->associated_display & (1 << bar->adid))))
+          && (!(bar_item->associated_display & bar_mask_for_index(bar->adid))))
         || (bar_item->associated_to_active_display
             && (bar->adid != g_bar_manager.active_adid)))
         && !bar_item->ignore_association)
       return false;
 
     if (bar_item->associated_space > 0
-        && (!(bar_item->associated_space & (1 << bar->sid))
+        && (!(bar_item->associated_space & bar_mask_for_index(bar->sid))
             && !bar_item->ignore_association)
         && (bar_item->type != BAR_COMPONENT_SPACE)        )
       return false;
@@ -92,40 +92,12 @@ void bar_order_item_windows(struct bar* bar) {
   window_set_level(&bar->window, level);
   window_order(&bar->window, NULL, W_ABOVE);
 
-  struct window* previous_window = NULL;
-  struct window* first_window = NULL;
-  struct window* chain[g_bar_manager.bar_item_count + 1];
-  struct window* items[g_bar_manager.bar_item_count + 1];
-  int group_count = 0, item_count = 0;
-  for (int i = 0; i < g_bar_manager.bar_item_count; i++) {
-    struct bar_item* bar_item = g_bar_manager.bar_items[i];
-    if (bar_item->position == SLOT_POPUP) continue;
-
-    struct window* window = bar_item_peek_window(bar_item, bar->adid);
-    if (!window) continue;
-    window_set_level(window, level);
-
-    if (!first_window) first_window = window;
-
-    if (bar_item->type == BAR_COMPONENT_GROUP) {
-      chain[group_count++] = window;
-      if (first_window)
-        window_order(window, first_window, W_BELOW);
-      else
-        window_order(window, &bar->window, W_ABOVE);
-      continue;
-    }
-
-    items[item_count++] = window;
-    if (previous_window) window_order(window, previous_window, W_ABOVE);
-    else window_order(window, &bar->window, W_ABOVE);
-
-    previous_window = window;
-  }
-
-  // Brackets sit between the bar and the items.
-  memcpy(chain + group_count, items, sizeof(struct window*) * item_count);
-  windows_set_order_chain(&bar->window, chain, group_count + item_count);
+  windows_order_items(&bar->window,
+                      g_bar_manager.bar_items,
+                      g_bar_manager.bar_item_count,
+                      bar->adid,
+                      (int)level,
+                      true);
 }
 
 // Ordering brings the bar to the front of its level, which would push it over
@@ -164,6 +136,13 @@ static void bar_check_for_clip_updates(struct bar* bar) {
   }
 }
 
+// Shared by the draw transform and its inverse in
+// bar_rotation_local_point: both must agree on this inset exactly.
+static double bar_item_rotation_origin_x(struct bar_item* bar_item) {
+  CGPoint shadow_offsets = bar_item_calculate_shadow_offsets(bar_item);
+  return (max(shadow_offsets.y, 0) - max(shadow_offsets.x, 0)) / 2.;
+}
+
 // Inverse of the draw transform in bar_draw, for pointer events on a
 // rotated item. Forward: translate to the window centre, rotate by
 // geometry->rotation, translate by (-(origin_x + length/2), -height/2),
@@ -180,8 +159,7 @@ CGPoint bar_rotation_local_point(struct bar_item* bar_item, struct window* windo
 
   double length = bar_item_get_length(bar_item, true);
   double height = bar_item_get_height(bar_item);
-  CGPoint shadow_offsets = bar_item_calculate_shadow_offsets(bar_item);
-  double origin_x = (max(shadow_offsets.y, 0) - max(shadow_offsets.x, 0)) / 2.;
+  double origin_x = bar_item_rotation_origin_x(bar_item);
   double tx = origin_x + length / 2.;
   double ty = height / 2.;
   double dx = point_in_window.x - window->frame.size.width / 2.;
@@ -271,14 +249,11 @@ void bar_draw(struct bar* bar, bool forced) {
       // exactly inside; the cross axis centres through the rotation itself.
       double length = bar_item_get_length(bar_item, true);
       double height = bar_item_get_height(bar_item);
-      CGPoint shadow_offsets = bar_item_calculate_shadow_offsets(bar_item);
-      double shadow_x = max(shadow_offsets.x, 0);
-      double shadow_y = max(shadow_offsets.y, 0);
       // Invariant across 90/270: at 270 the content reaches the frame top
       // from its trailing edge, which yields the same inset formula; the
       // sign-aware part is leading_shadow in the solver (shadow_y at 270),
       // where the frame origin shifts up by the leading extent.
-      double origin_x = (shadow_y - shadow_x) / 2.;
+      double origin_x = bar_item_rotation_origin_x(bar_item);
 
       CGContextSaveGState(item_context);
       CGContextTranslateCTM(item_context, window->frame.size.width / 2.,

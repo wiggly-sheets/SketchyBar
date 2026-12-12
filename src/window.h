@@ -43,6 +43,9 @@ void window_disable_shadow(struct window* window);
 void window_set_level(struct window* window, uint32_t level);
 void window_order(struct window* window, struct window* parent, int mode);
 void windows_set_order_chain(struct window* root, struct window** windows, int count);
+
+struct bar_item;
+void windows_order_items(struct window* root, struct bar_item** items, int count, uint32_t adid, int level, bool skip_popup_members);
 void window_assign_mouse_tracking_area(struct window* window, CGRect rect);
 
 CGImageRef window_capture(struct window* window, bool* disabled);

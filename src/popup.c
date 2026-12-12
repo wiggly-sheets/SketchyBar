@@ -41,13 +41,6 @@ static CGRect popup_get_frame(struct popup* popup) {
                    popup->background.bounds.size.height}};
 }
 
-static bool popup_set_blur_radius(struct popup* popup, uint32_t radius) {
-  if (popup->blur_radius == radius) return false;
-  popup->blur_radius = radius;
-  window_set_blur_radius(&popup->window, radius);
-  return true;
-}
-
 static void popup_order_windows(struct popup* popup) {
   int level = popup->topmost
               ? (kCGPopUpMenuWindowLevel)
@@ -55,38 +48,12 @@ static void popup_order_windows(struct popup* popup) {
   window_set_level(&popup->window, level);
   window_order(&popup->window, NULL, W_ABOVE);
 
-  struct window* previous_window = NULL;
-  struct window* first_window = NULL;
-  struct window* chain[popup->num_items + 1];
-  struct window* items[popup->num_items + 1];
-  int group_count = 0, item_count = 0;
-  for (int i = 0; i < popup->num_items; i++) {
-    struct bar_item* bar_item = popup->items[i];
-
-    struct window* window = bar_item_peek_window(bar_item, popup->adid);
-    if (!window) continue;
-    window_set_level(window, level);
-    if (!first_window) first_window = window;
-
-    if (bar_item->type == BAR_COMPONENT_GROUP) {
-      chain[group_count++] = window;
-      if (first_window)
-        window_order(window, first_window, W_BELOW);
-      else
-        window_order(window, &popup->window, W_ABOVE);
-      continue;
-    }
-
-    items[item_count++] = window;
-    if (previous_window) window_order(window, previous_window, W_ABOVE);
-    else window_order(window, &popup->window, W_ABOVE);
-
-    previous_window = window;
-  }
-
-  // Brackets sit between the popup background and the items.
-  memcpy(chain + group_count, items, sizeof(struct window*) * item_count);
-  windows_set_order_chain(&popup->window, chain, group_count + item_count);
+  windows_order_items(&popup->window,
+                      popup->items,
+                      popup->num_items,
+                      popup->adid,
+                      level,
+                      false);
 }
 
 // One anchor computation for bar-item popups, nested popups, and tooltips:
@@ -103,11 +70,13 @@ CGPoint popup_anchor_for_item(struct bar_item* item, CGRect host_frame, const st
     host_popup = &item->parent->popup;
 
   if (host_popup && !host_popup->horizontal) {
-    anchor.x = host_popup->window.origin.x;
+    // Anchor and measured bounds are current; the host window frame only
+    // updates at the end of the place pass, after nested anchoring here.
+    anchor.x = host_popup->anchor.x;
     if (align == SLOT_LEFT) {
       anchor.x -= anchor_size.width;
     } else {
-      anchor.x += host_popup->window.frame.size.width;
+      anchor.x += host_popup->background.bounds.size.width;
     }
     anchor.y -= host_popup->background.border_width;
   } else if (geometry->vertical) {
@@ -145,8 +114,13 @@ CGPoint popup_anchor_for_item(struct bar_item* item, CGRect host_frame, const st
   return anchor;
 }
 
-static void popup_anchor_nested_for_item(struct popup* popup, struct bar_item* bar_item, struct bar* bar) {
+static void popup_calculate_bounds_pass(struct popup* popup, struct bar* bar, bool place, int depth);
+
+static void popup_anchor_nested_for_item(struct popup* popup, struct bar_item* bar_item, struct bar* bar, int depth) {
   if (popup->adid != bar->adid) return;
+  // Place-pass recursion is depth-capped, so a corrupt host cycle cannot
+  // overflow the stack even if one reaches the bounds pass.
+  if (depth >= 64) return;
   struct window* window = bar_item_get_window(bar_item, popup->adid);
   if (!window) return;
 
@@ -159,7 +133,7 @@ static void popup_anchor_nested_for_item(struct popup* popup, struct bar_item* b
   if (!bar_item->popup.overrides_cell_size)
     bar_item->popup.cell_size = (uint32_t)cell_size;
 
-  popup_measure_bounds(&bar_item->popup, bar);
+  popup_calculate_bounds_pass(&bar_item->popup, bar, false, depth + 1);
 
   CGRect host_frame = { window->origin, window->frame.size };
   CGPoint anchor = popup_anchor_for_item(bar_item,
@@ -171,8 +145,8 @@ static void popup_anchor_nested_for_item(struct popup* popup, struct bar_item* b
   popup_set_anchor(&bar_item->popup, anchor, popup->adid);
   // Re-bounds after anchoring, symmetric with the bar popup path in bar.c:
   // member frames above used the pre-anchor origin. Terminates at leaves
-  // (each nesting level recurses once per drawing member).
-  popup_calculate_bounds(&bar_item->popup, bar);
+  // (each nesting level recurses once per drawing member, capped above).
+  popup_calculate_bounds_pass(&bar_item->popup, bar, true, depth + 1);
 }
 
 struct popup_row {
@@ -182,7 +156,7 @@ struct popup_row {
   uint32_t height;
 };
 
-static void popup_calculate_horizontal_bounds(struct popup* popup, struct bar* bar, uint32_t* y_inout, uint32_t* width_inout, bool place) {
+static void popup_calculate_horizontal_bounds(struct popup* popup, struct bar* bar, uint32_t* y_inout, uint32_t* width_inout, bool place, int depth) {
   uint32_t y = *y_inout;
   uint32_t width = *width_inout;
 
@@ -196,9 +170,14 @@ static void popup_calculate_horizontal_bounds(struct popup* popup, struct bar* b
 
   // One pass partitions the visible items into rows (the break rule lives
   // here only); the placement pass walks the stored rows.
-  struct popup_row rows[popup->num_items + 1];
-  uint32_t visible[popup->num_items + 1];
-  memset(rows, 0, sizeof(rows));
+  // Heap, not stack VLAs: num_items is user-created and unbounded.
+  struct popup_row* rows = calloc(popup->num_items + 1, sizeof(struct popup_row));
+  uint32_t* visible = malloc(sizeof(uint32_t) * (popup->num_items + 1));
+  if (!rows || !visible) {
+    free(rows);
+    free(visible);
+    return;
+  }
   uint32_t row_count = 0;
   uint32_t visible_count = 0;
   bool first_visible = true;
@@ -316,7 +295,7 @@ static void popup_calculate_horizontal_bounds(struct popup* popup, struct bar* b
       }
 
       if (place && bar_item->popup.drawing)
-        popup_anchor_nested_for_item(popup, bar_item, bar);
+        popup_anchor_nested_for_item(popup, bar_item, bar, depth);
 
       x += advance;
     }
@@ -329,10 +308,12 @@ static void popup_calculate_horizontal_bounds(struct popup* popup, struct bar* b
   }
   *y_inout = y;
   *width_inout = width;
+  free(rows);
+  free(visible);
 }
 
 
-static void popup_calculate_bounds_pass(struct popup* popup, struct bar* bar, bool place) {
+static void popup_calculate_bounds_pass(struct popup* popup, struct bar* bar, bool place, int depth) {
   // chin insets the content from the top edge (de1dd3c intent: shift the
   // body down, leaving a seam under the anchored item); it is not extra
   // height appended at the bottom.
@@ -347,7 +328,7 @@ static void popup_calculate_bounds_pass(struct popup* popup, struct bar* bar, bo
   }
 
   if (popup->horizontal) {
-    popup_calculate_horizontal_bounds(popup, bar, &y, &width, place);
+    popup_calculate_horizontal_bounds(popup, bar, &y, &width, place, depth);
   } else {
     // Vertical layout (unchanged)
     for (int j = 0; j < popup->num_items; j++) {
@@ -380,7 +361,7 @@ static void popup_calculate_bounds_pass(struct popup* popup, struct bar* bar, bo
       }
 
       if (place && bar_item->popup.drawing)
-        popup_anchor_nested_for_item(popup, bar_item, bar);
+        popup_anchor_nested_for_item(popup, bar_item, bar, depth);
 
       if (item_width > width) width = item_width;
       y += cell_height;
@@ -408,7 +389,7 @@ static void popup_calculate_bounds_pass(struct popup* popup, struct bar* bar, bo
     uint32_t item_height = cell_height;
     uint32_t item_y = item_height / 2;
 
-    group_calculate_bounds(bar_item->group, bar, item_y, !popup->horizontal);
+    group_calculate_bounds_ex(bar_item->group, bar, item_y, !popup->horizontal, true);
 
     window_set_frame(bar_item_get_window(bar_item->group->members[0],
                                          popup->adid                 ),
@@ -432,11 +413,11 @@ static void popup_calculate_bounds_pass(struct popup* popup, struct bar* bar, bo
 // Pure measure: sizes only (background bounds), no window writes and no
 // nested anchor recursion. Pair with popup_calculate_bounds after anchoring.
 void popup_measure_bounds(struct popup* popup, struct bar* bar) {
-  popup_calculate_bounds_pass(popup, bar, false);
+  popup_calculate_bounds_pass(popup, bar, false, 0);
 }
 
 void popup_calculate_bounds(struct popup* popup, struct bar* bar) {
-  popup_calculate_bounds_pass(popup, bar, true);
+  popup_calculate_bounds_pass(popup, bar, true, 0);
 }
 
 static void popup_create_window(struct popup* popup) {
@@ -469,9 +450,14 @@ static bool popup_contains_item(struct popup* popup, struct bar_item* bar_item) 
 
 void popup_add_item(struct popup* popup, struct bar_item* bar_item) {
   if (popup_contains_item(popup, bar_item)) return;
-  // A popup cannot host itself: that is the cycle popup_get_target_adid's
-  // depth bound would otherwise have to absorb.
-  if (bar_item == popup->host) return;
+  // Reject self-hosting and cycles: walking this popup's ancestor chain,
+  // bar_item must not appear. The walk is bounded by the live item count
+  // plus one, so a root ancestor at any real depth is still reached.
+  struct bar_item* host = popup->host;
+  for (int depth = 0; host && depth <= (int)g_bar_manager.bar_item_count; depth++) {
+    if (host == bar_item) return;
+    host = host->parent;
+  }
   if (bar_item->parent) {
     popup_remove_item(&bar_item->parent->popup, bar_item);
   }
@@ -489,7 +475,10 @@ void popup_add_item(struct popup* popup, struct bar_item* bar_item) {
 void popup_remove_item(struct popup* popup, struct bar_item* bar_item) {
   if (popup->num_items == 0 || !popup_contains_item(popup, bar_item))
     return;
-  else if (popup->num_items == 1) {
+  // A member that leaves keeps no parent link to this popup's host; stale
+  // parents corrupt hover resolution and the target-adid walk.
+  if (bar_item->parent == popup->host) bar_item->parent = NULL;
+  if (popup->num_items == 1) {
     free(popup->items);
     popup->items = NULL;
     popup->num_items = 0;
@@ -497,16 +486,13 @@ void popup_remove_item(struct popup* popup, struct bar_item* bar_item) {
     return;
   }
 
-  struct bar_item* tmp[popup->num_items - 1];
-  int count = 0;
-  for (int i = 0; i < popup->num_items; i++) {
-    if (popup->items[i] == bar_item) continue;
-    tmp[count++] = popup->items[i];
-  }
+  uint32_t index = 0;
+  while (index < popup->num_items && popup->items[index] != bar_item) index++;
+  popup->items = bar_array_remove_at(popup->items,
+                                       index,
+                                       popup->num_items,
+                                       sizeof(struct bar_item*));
   popup->num_items--;
-  popup->items = realloc(popup->items,
-                         sizeof(struct bar_item*)*popup->num_items);
-  memcpy(popup->items, tmp, sizeof(struct bar_item*)*popup->num_items);
   // The ordering chain ran through the removed item's windows.
   popup->needs_ordering = true;
 }
@@ -585,7 +571,8 @@ void popup_draw(struct popup* popup) {
   windows_freeze();
   if (!popup->window.id) popup_create_window(popup);
 
-  if (!window_apply_frame(&popup->window, false) && !popup->host->needs_update)
+  if (!window_apply_frame(&popup->window, false) && !popup->host->needs_update
+      && !popup->needs_ordering)
     return;
 
   window_assign_mouse_tracking_area(&popup->window, popup->window.frame);
@@ -620,229 +607,26 @@ void popup_change_space(struct popup* popup, uint64_t dsid, uint32_t adid) {
 }
 
 void popup_destroy(struct popup* popup) {
-  for (int i = 0; i < popup->num_items; i++) {
-    bar_manager_remove_item(&g_bar_manager, popup->items[i]);
+  // Snapshot first: removing a member compacts items and shifts later
+  // members into consumed slots, so index iteration would skip them and
+  // leave the skipped member's parent pointing at this freed popup.
+  uint32_t count = popup->num_items;
+  struct bar_item** members = NULL;
+  if (count > 0) {
+    members = malloc(sizeof(struct bar_item*) * count);
+    if (members) memcpy(members, popup->items, sizeof(struct bar_item*) * count);
+  }
+  if (members) {
+    for (uint32_t i = 0; i < count; i++) {
+      if (members[i]) bar_manager_remove_item(&g_bar_manager, members[i]);
+    }
+    free(members);
+  } else {
+    while (popup->num_items > 0) {
+      bar_manager_remove_item(&g_bar_manager, popup->items[0]);
+    }
   }
   if (popup->items) free(popup->items);
   background_destroy(&popup->background);
   popup_close_window(popup);
-}
-
-void popup_serialize(struct popup* popup, char* indent, FILE* rsp) {
-  char align[32] = { 0 };
-  switch (popup->align) {
-    case SLOT_LEFT:
-      snprintf(align, 32, "left");
-      break;
-    case SLOT_RIGHT:
-      snprintf(align, 32, "right");
-      break;
-    case SLOT_CENTER:
-      snprintf(align, 32, "center");
-      break;
-    case BAR_SIDE_BOTTOM:
-      snprintf(align, 32, "bottom");
-      break;
-    case BAR_SIDE_TOP:
-      snprintf(align, 32, "top");
-      break;
-    default:
-      snprintf(align, 32, "invalid");
-      break;
-  }
-
-  fprintf(rsp, "%s\"drawing\": \"%s\",\n"
-               "%s\"horizontal\": \"%s\",\n"
-               "%s\"height\": %d,\n"
-               "%s\"cell_width\": %d,\n"
-               "%s\"cell_padding\": %u,\n"
-               "%s\"fill_row\": \"%s\",\n"
-               "%s\"columns\": %u,\n"
-               "%s\"blur_radius\": %u,\n"
-               "%s\"y_offset\": %d,\n"
-               "%s\"chin\": %d,\n"
-               "%s\"align\": \"%s\",\n"
-               "%s\"background\": {\n",
-               indent, format_bool(popup->drawing),
-               indent, format_bool(popup->horizontal),
-               indent, popup->overrides_cell_size ? popup->cell_size : -1,
-               indent, popup->overrides_cell_width ? (int)popup->cell_width : -1,
-               indent, popup->cell_padding,
-               indent, format_bool(popup->fill_row),
-               indent, popup->columns,
-               indent, popup->blur_radius,
-               indent, popup->y_offset,
-               indent, popup->chin,
-               indent, align, indent                                      );
-
-  char* deeper_indent = indent_deeper(indent);
-  background_serialize(&popup->background, deeper_indent, rsp, true);
-
-  fprintf(rsp, "\n%s},\n%s\"items\": [\n", indent, indent);
-  for (int i = 0; i < popup->num_items; i++) {
-    char* escaped_name = escape_string(popup->items[i]->name);
-    fprintf(rsp, "%s\t \"%s\"", indent, escaped_name ? escaped_name : "(null)");
-    free(escaped_name);
-    if (i < popup->num_items - 1) fprintf(rsp, ",\n");
-  }
-  fprintf(rsp, "\n%s]", indent);
-  free(deeper_indent);
-}
-
-static bool popup_set_yoffset(struct popup* popup, int y_offset) {
-  if (popup->y_offset == y_offset) return false;
-  popup->y_offset = y_offset;
-  return true;
-}
-
-// Negative size/width is the serializer's "unset" sentinel (-1): clear the
-// override flag instead of storing it as a huge unsigned value, so query
-// output re-parses safely. The field keeps its last value; layout ignores it
-// while the override flag is off.
-static bool popup_set_cell_size(struct popup* popup, int size) {
-  if (size < 0) {
-    if (!popup->overrides_cell_size) return false;
-    popup->overrides_cell_size = false;
-    return true;
-  }
-  if (popup->cell_size == (uint32_t)size && popup->overrides_cell_size)
-    return false;
-  popup->overrides_cell_size = true;
-  popup->cell_size = (uint32_t)size;
-  return true;
-}
-
-static bool popup_set_cell_width(struct popup* popup, int width) {
-  if (width < 0) {
-    if (!popup->overrides_cell_width) return false;
-    popup->overrides_cell_width = false;
-    return true;
-  }
-  if (popup->cell_width == (uint32_t)width && popup->overrides_cell_width)
-    return false;
-  popup->overrides_cell_width = true;
-  popup->cell_width = (uint32_t)width;
-  return true;
-}
-
-// Unsigned fields clamp negatives to 0: a wrapped UINT_MAX is never a
-// meaningful padding, column count or blur radius.
-static bool popup_set_cell_padding(struct popup* popup, int padding) {
-  if (padding < 0) padding = 0;
-  if (popup->cell_padding == (uint32_t)padding) return false;
-  popup->cell_padding = (uint32_t)padding;
-  return true;
-}
-
-static bool popup_set_columns(struct popup* popup, int columns) {
-  if (columns < 0) columns = 0;
-  if (popup->columns == (uint32_t)columns) return false;
-  popup->columns = (uint32_t)columns;
-  return true;
-}
-
-static bool popup_set_topmost(struct popup* popup, bool topmost) {
-  if (topmost == popup->topmost) return false;
-  popup->topmost = topmost;
-  popup->needs_ordering = true;
-  return true;
-}
-
-bool popup_parse_sub_domain(struct popup* popup, FILE* rsp, struct token property, char* message) {
-  bool needs_refresh = false;
-  if (token_equals(property, PROPERTY_YOFFSET)) {
-    ANIMATE(popup_set_yoffset, popup, popup->y_offset, token_to_int(get_token(&message)));
-  } else if (token_equals(property, PROPERTY_CHIN)) {
-    // chin is added to an unsigned layout height, so a negative value would
-    // wrap it; clamp at 0 (serialize prints the clamped value).
-    int chin = token_to_int(get_token(&message));
-    popup->chin = chin > 0 ? chin : 0;
-    return true;
-  } else if (token_equals(property, PROPERTY_DRAWING)) {
-    return popup_set_drawing(popup,
-                             evaluate_boolean_state(get_token(&message),
-                             popup->drawing)                            );
-  } else if (token_equals(property, PROPERTY_HORIZONTAL)) {
-    popup->horizontal = evaluate_boolean_state(get_token(&message),
-                                               popup->horizontal   );
-    return true;
-  } else if (token_equals(property, PROPERTY_ALIGN)) {
-    struct token token = get_token(&message);
-    // Full-token match only: serialize prints left/right/center/top/bottom
-    // and anchor handling treats top/bottom via its generic else branch, so
-    // both full words and legacy single chars l/r/c/t/b map explicitly.
-    // First-char acceptance (bogus -> b) is gone.
-    char align;
-    if (token_equals(token, "left") || token_equals(token, "l")) {
-      align = SLOT_LEFT;
-    } else if (token_equals(token, "right") || token_equals(token, "r")) {
-      align = SLOT_RIGHT;
-    } else if (token_equals(token, "center") || token_equals(token, "c")) {
-      align = SLOT_CENTER;
-    } else if (token_equals(token, "top") || token_equals(token, "t")) {
-      align = BAR_SIDE_TOP;
-    } else if (token_equals(token, "bottom") || token_equals(token, "b")) {
-      align = BAR_SIDE_BOTTOM;
-    } else {
-      return false;
-    }
-    if (popup->align == align) return false;
-    popup->align = align;
-    return true;
-  } else if (token_equals(property, PROPERTY_HEIGHT)) {
-    ANIMATE(popup_set_cell_size,
-            popup,
-            popup->cell_size,
-            token_to_int(get_token(&message)));
-  } else if (token_equals(property, PROPERTY_BLUR_RADIUS)) {
-    int blur_radius = token_to_int(get_token(&message));
-    if (blur_radius < 0) blur_radius = 0;
-    ANIMATE(popup_set_blur_radius,
-            popup,
-            popup->blur_radius,
-            blur_radius);
-  } else if (token_equals(property, PROPERTY_CELL_WIDTH)) {
-    ANIMATE(popup_set_cell_width,
-            popup,
-            popup->cell_width,
-            token_to_int(get_token(&message)));
-  } else if (token_equals(property, PROPERTY_CELL_PADDING)) {
-    ANIMATE(popup_set_cell_padding,
-            popup,
-            popup->cell_padding,
-            token_to_int(get_token(&message)));
-  } else if (token_equals(property, PROPERTY_FILL_ROW)) {
-    popup->fill_row = evaluate_boolean_state(get_token(&message),
-                                             popup->fill_row     );
-    return true;
-  } else if (token_equals(property, PROPERTY_COLUMNS)) {
-    ANIMATE(popup_set_columns,
-            popup,
-            popup->columns,
-            token_to_int(get_token(&message)));
-  } else if (token_equals(property, PROPERTY_TOPMOST)) {
-    return popup_set_topmost(popup,
-                             evaluate_boolean_state(get_token(&message),
-                                                    popup->topmost      ));
-  }
-  else {
-    struct key_value_pair key_value_pair = get_key_value_pair(property.text,
-                                                              '.'           );
-    if (key_value_pair.key && key_value_pair.value) {
-      struct token subdom = { key_value_pair.key, strlen(key_value_pair.key) };
-      struct token entry = {key_value_pair.value,strlen(key_value_pair.value)};
-      if (token_equals(subdom, SUB_DOMAIN_BACKGROUND))
-        return background_parse_sub_domain(&popup->background,
-                                           rsp,
-                                           entry,
-                                           message            );
-      else {
-        respond(rsp, "[!] Popup: Invalid subdomain '%s'\n", subdom.text);
-      }
-    }
-    else {
-      respond(rsp, "[!] Popup: Invalid property '%s'\n", property.text);
-    }
-  }
-  return needs_refresh;
 }

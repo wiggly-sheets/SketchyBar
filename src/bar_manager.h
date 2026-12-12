@@ -5,6 +5,7 @@
 #include "tooltip.h"
 #include "display_selection.h"
 #include "display_layout.h"
+#include "bar_geometry.h"
 
 struct volume_info;
 
@@ -18,16 +19,28 @@ typedef CLOCK_CALLBACK(clock_callback);
 #define TOPMOST_LEVEL_MENU   'm'
 #define TOPMOST_LEVEL_ALL    'a'
 
-struct bar_geometry {
-  bool vertical;
-  bool rotated;
-  CGFloat thickness;
-  CGFloat cross_inset;
-  enum bar_side side;
-  // Normalized label rotation in degrees (0..359). Only 90 and 270 swap
-  // the stack extents; other values are rejected by the setter.
-  int rotation;
-};
+// Mask bit for a 1-based sid/adid index. Indices at or past 32 have no
+// representable bit and yield 0 instead of an out-of-range shift.
+static inline uint32_t bar_mask_for_index(uint32_t index) {
+  return index < 32 ? (1u << index) : 0;
+}
+
+// In-place removal of one element, then shrink. Returns the new array
+// pointer, or NULL when the last element was removed.
+static inline void* bar_array_remove_at(void* array, uint32_t index,
+                                        uint32_t count, size_t elem_size) {
+  if (!array || index >= count) return array;
+  if (count > 1) {
+    memmove((char*)array + (size_t)index * elem_size,
+            (char*)array + (size_t)(index + 1) * elem_size,
+            (size_t)(count - index - 1) * elem_size);
+  }
+  if (count == 1) {
+    free(array);
+    return NULL;
+  }
+  return realloc(array, (size_t)(count - 1) * elem_size);
+}
 
 struct bar_manager {
   CFRunLoopTimerRef clock;
@@ -132,9 +145,6 @@ struct popup* bar_manager_get_popup_by_wid(struct bar_manager* bar_manager, uint
 struct bar* bar_manager_get_bar_by_wid(struct bar_manager* bar_manager, uint32_t wid);
 struct bar* bar_manager_find_bar_by_adid(struct bar_manager* bar_manager, uint32_t adid);
 int bar_manager_get_item_index_for_name(struct bar_manager* bar_manager, char* name);
-uint32_t bar_manager_length_for_bar_side(struct bar_manager* bar_manager, struct bar* bar, char slot, const struct bar_geometry* geometry);
-void bar_manager_item_extent(struct bar_item* bar_item, const struct bar_geometry* geometry, CGFloat* along, CGFloat* cross, CGFloat* advance);
-struct bar_geometry bar_manager_resolve_geometry(struct bar_manager* bar_manager, struct bar* bar);
 bool bar_manager_mouse_over_any_popup(struct bar_manager* bar_manager);
 bool bar_manager_mouse_over_any_bar(struct bar_manager* bar_manager);
 

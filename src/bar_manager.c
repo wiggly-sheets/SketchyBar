@@ -125,70 +125,42 @@ int bar_manager_get_item_index_by_address(struct bar_manager* bar_manager, struc
 
 void bar_manager_move_item(struct bar_manager* bar_manager, struct bar_item* item, struct bar_item* reference, bool before) {
   // Moving an item relative to itself would leave a slot of the list unset.
-  // An item outside the list would duplicate the reference and overflow tmp.
-  if (bar_manager->bar_item_count <= 0 || item == reference
-      || bar_manager_get_item_index_by_address(bar_manager, item) < 0) return;
-  struct bar_item* tmp[bar_manager->bar_item_count];
-  int count = 0;
-  for (int i = 0; i < bar_manager->bar_item_count; i++) {
-    if (bar_manager->bar_items[i] == item) continue;
-    if (bar_manager->bar_items[i] == reference && before) {
-      tmp[count++] = item;
-      tmp[count++] = bar_manager->bar_items[i];
-      continue;
-    } else if (bar_manager->bar_items[i] == reference && !before) {
-      tmp[count++] = bar_manager->bar_items[i];
-      tmp[count++] = item;
-      continue;
-    }
-    tmp[count++] = bar_manager->bar_items[i];
-  }
+  // An item or reference outside the list would corrupt the ordering.
+  if (bar_manager->bar_item_count <= 0 || item == reference) return;
+  int item_index = bar_manager_get_item_index_by_address(bar_manager, item);
+  int reference_index = bar_manager_get_item_index_by_address(bar_manager, reference);
+  if (item_index < 0 || reference_index < 0) return;
 
-  // Without the reference in the list, one slot would stay unset as well.
-  if (count != bar_manager->bar_item_count) return;
-
-  bar_manager->bar_items = realloc(
-                        bar_manager->bar_items,
-                        sizeof(struct bar_item*)*bar_manager->bar_item_count);
-
-  memcpy(bar_manager->bar_items,
-         tmp,
-         sizeof(struct bar_item*)*bar_manager->bar_item_count);
+  struct bar_item* moved = item;
+  memmove(&bar_manager->bar_items[item_index],
+          &bar_manager->bar_items[item_index + 1],
+          sizeof(struct bar_item*)*(bar_manager->bar_item_count - item_index - 1));
+  if (item_index < reference_index) reference_index--;
+  int insert_index = before ? reference_index : reference_index + 1;
+  memmove(&bar_manager->bar_items[insert_index + 1],
+          &bar_manager->bar_items[insert_index],
+          sizeof(struct bar_item*)*(bar_manager->bar_item_count - insert_index - 1));
+  bar_manager->bar_items[insert_index] = moved;
 
   bar_manager->needs_ordering = true;
 }
 
 void bar_manager_remove_item(struct bar_manager* bar_manager, struct bar_item* bar_item) {
-  if (bar_manager->bar_item_count <= 0 || !bar_item
-      || bar_manager_get_item_index_by_address(bar_manager, bar_item) < 0) {
-    return;
-  }
+  int item_index = bar_item
+                   ? bar_manager_get_item_index_by_address(bar_manager, bar_item)
+                   : -1;
+  if (bar_manager->bar_item_count <= 0 || item_index < 0) return;
 
   if (bar_item->position == SLOT_POPUP) {
     for (int i = 0; i < bar_manager->bar_item_count; i++) {
       popup_remove_item(&bar_manager->bar_items[i]->popup, bar_item);
     }
   }
-  if (bar_manager->bar_item_count == 1) {
-    free(bar_manager->bar_items);
-    bar_manager->bar_items = NULL;
-    bar_manager->bar_item_count = 0;
-  } else {
-    struct bar_item* tmp[bar_manager->bar_item_count - 1];
-    int count = 0;
-    for (int i = 0; i < bar_manager->bar_item_count; i++) {
-      if (bar_manager->bar_items[i] == bar_item) continue;
-      tmp[count++] = bar_manager->bar_items[i];
-    }
-    bar_manager->bar_item_count--;
-    bar_manager->bar_items = realloc(
-                         bar_manager->bar_items,
-                         sizeof(struct bar_item*)*bar_manager->bar_item_count);
-
-    memcpy(bar_manager->bar_items,
-           tmp,
-           sizeof(struct bar_item*)*bar_manager->bar_item_count);
-  }
+  bar_manager->bar_items = bar_array_remove_at(bar_manager->bar_items,
+                                               (uint32_t)item_index,
+                                               bar_manager->bar_item_count,
+                                               sizeof(struct bar_item*));
+  bar_manager->bar_item_count--;
 
   animator_cancel_within(&bar_manager->animator, bar_item, sizeof(struct bar_item));
   bar_item_destroy(bar_item, true);
@@ -426,98 +398,10 @@ void bar_manager_unfreeze(struct bar_manager *bar_manager) {
   bar_manager->frozen = false;
 }
 
-// along/cross are display extents: horizontal along is the item length,
-// vertical upright along is its height, vertical rotated along is its
-// length (via bar_item_side_extents, whose flag means "length runs along
-// the stack"). advance is the stack-step basis. Documented delta: the
-// merge-base (6284ee8 bar.c:411-423) had explicit const-width branches on
-// the vertical advance; the branch HEAD (0ca2f7e bar.c:530-533) removed
-// them and advances by the side_extents along value, which honours const
-// width only when custom_width > content length. This keeps the branch HEAD
-// behavior for a vertical bar (advance == along) and the HEAD top_bottom
-// get_length(false) basis for a horizontal one, where a const item below
-// content length packs tighter while its frame keeps display length.
-
-void bar_manager_item_extent(struct bar_item* bar_item, const struct bar_geometry* geometry, CGFloat* along, CGFloat* cross, CGFloat* advance) {
-  int64_t stack_extent = 0;
-  int64_t strip_extent = 0;
-  bool length_along = !geometry->vertical || geometry->rotated;
-  bar_item_side_extents(bar_item,
-                        length_along,
-                        &stack_extent,
-                        &strip_extent);
-  *along = (CGFloat)stack_extent;
-  *cross = (CGFloat)strip_extent;
-  *advance = geometry->vertical ? (CGFloat)stack_extent
-                                : (CGFloat)bar_item_get_length(bar_item, false);
-}
-
-struct bar_geometry bar_manager_resolve_geometry(struct bar_manager* bar_manager, struct bar* bar) {
-  bool vertical = bar_manager->position == BAR_SIDE_LEFT
-                  || bar_manager->position == BAR_SIDE_RIGHT;
-  int rotation = ((bar_manager->label_rotation % 360) + 360) % 360;
-  bool rotated = vertical && (rotation == 90 || rotation == 270);
-  CGFloat thickness = bar_manager->background.bounds.size.height;
-  CGFloat cross_inset = 0;
-  if (vertical) {
-    // HEAD (bar.c left_right, git show HEAD:src/bar.c:496-499) used the same
-    // height minus both paddings with a >= 0 clamp, so defaults (height 25,
-    // 20+20) already gave a zero-width strip and zero-width item windows.
-    // Keep that formula but cap the padding sum at height - 1 so the strip
-    // stays at least 1pt wide (height 0 stays 0). Cross inset still clamps
-    // at >= 0 only.
-    int64_t height = (int64_t)bar_manager->background.bounds.size.height;
-    int64_t padding = (int64_t)bar_manager->background.padding_left
-                      + bar_manager->background.padding_right;
-    int64_t max_padding = height > 0 ? height - 1 : 0;
-    if (padding > max_padding) padding = max_padding;
-    int64_t strip = height - padding;
-    thickness = strip > 0 ? (CGFloat)strip : 0;
-    cross_inset = bar_manager->background.padding_left > 0
-                  ? (CGFloat)bar_manager->background.padding_left
-                  : 0;
-  } else if (bar) {
-    thickness = bar->window.frame.size.height;
-  }
-  return (struct bar_geometry) { vertical,
-                                    rotated,
-                                    thickness,
-                                    cross_inset,
-                                    (enum bar_side)bar_manager->position,
-                                    rotation };
-}
-
-uint32_t bar_manager_length_for_bar_side(struct bar_manager* bar_manager, struct bar* bar, char slot, const struct bar_geometry* geometry) {
-  uint32_t total_length = 0;
-  for (int i = 0; i < bar_manager->bar_item_count; i++) {
-    struct bar_item* bar_item = bar_manager->bar_items[i];
-    if (bar_item->position == slot
-        && bar_item->type != BAR_COMPONENT_GROUP
-        && bar_draws_item(bar, bar_item)        ) {
-      CGFloat along = 0;
-      CGFloat cross = 0;
-      CGFloat advance = 0;
-      bar_manager_item_extent(bar_item, geometry, &along, &cross, &advance);
-
-      // On a side bar the width is the cross-axis size, so it never stands in
-      // for stack space and the paddings always apply. The total sums the
-      // advance extent, matching HEAD: horizontal get_length(false) basis,
-      // vertical side_extents along value (see bar_manager_item_extent).
-      int padding = (!geometry->vertical && bar_item->has_const_width)
-                    ? 0
-                    : bar_item->background.padding_left
-                      + bar_item->background.padding_right;
-
-      total_length += (uint32_t)advance + padding;
-    }
-  }
-  return total_length;
-}
-
 bool bar_manager_bar_needs_redraw(struct bar_manager* bar_manager, struct bar* bar) {
   if (bar_manager->bar_needs_update) return true;
 
-  uint32_t bar_mask = 1 << bar->adid;
+  uint32_t bar_mask = bar_mask_for_index(bar->adid);
   for (int i = 0; i < bar_manager->bar_item_count; i++) {
     struct bar_item* bar_item = bar_manager->bar_items[i];
     bool draws_item = bar_draws_item(bar, bar_item);
@@ -562,7 +446,7 @@ bool bar_manager_bar_needs_redraw(struct bar_manager* bar_manager, struct bar* b
 
     bool drawn_on_non_associated_space = bar_item->associated_space > 0
                                          && !(bar_item->associated_space
-                                              & (1 << bar->sid))
+                                              & bar_mask_for_index(bar->sid))
                                          && ((bar_item->associated_bar << 1)
                                              & bar_mask);
 
@@ -571,7 +455,7 @@ bool bar_manager_bar_needs_redraw(struct bar_manager* bar_manager, struct bar* b
     bool not_drawn_on_associated_space = draws_item
                                          && bar_item->associated_space > 0
                                          && (bar_item->associated_space
-                                             & (1 << bar->sid))
+                                             & bar_mask_for_index(bar->sid))
                                          && !((bar_item->associated_bar << 1)
                                               & bar_mask);
 
@@ -668,22 +552,23 @@ void bar_manager_update_space_components(struct bar_manager* bar_manager, bool f
     if (!bar_item->overrides_association) {
       uint32_t space = get_set_bit_position(bar_item->associated_space);
       uint32_t space_did = display_id_for_space(space);
-      if (space_did) {
-        bar_item->associated_display = 1 << (display_arrangement(space_did));
-      }
-      else {
-        bar_item->associated_display = 1 << 30;
-      }
+      int arrangement = space_did ? display_arrangement(space_did) : 0;
+      // Arrangement 0 (display missing mid-reconfiguration) and indices
+      // past 31 have no safe mask bit; fall back to the sentinel bit 30
+      // already used when the space has no display.
+      bar_item->associated_display = (arrangement >= 1 && arrangement <= 31)
+                                       ? (1u << arrangement)
+                                       : (1u << 30);
     }
     for (int j = 0; j < bar_manager->bar_count; j++) {
       struct bar* bar = bar_manager->bars[j];
       uint32_t did = bar->adid;
 
-      if ((1 << did) & bar_item->associated_display) {
+      if ((bar_mask_for_index(did)) & bar_item->associated_display) {
         uint32_t sid = bar->sid;
         if (sid == 0) continue;
         if ((!bar_item->selected || forced)
-            && bar_item->associated_space & (1 << sid)) {
+            && bar_item->associated_space & bar_mask_for_index(sid)) {
           bar_item->selected = true;
           bar_item->updates = true;
           env_vars_set(&bar_item->signal_args.env_vars,
@@ -691,7 +576,7 @@ void bar_manager_update_space_components(struct bar_manager* bar_manager, bool f
                        string_copy("true")             );
         }
         else if ((bar_item->selected || forced)
-                 && !(bar_item->associated_space & (1 << sid))) {
+                 && !(bar_item->associated_space & bar_mask_for_index(sid))) {
           bar_item->selected = false;
           bar_item->updates = true;
           env_vars_set(&bar_item->signal_args.env_vars,
@@ -773,7 +658,7 @@ struct bar* bar_manager_create_bar(struct bar_manager* bar_manager, struct displ
 void bar_manager_update_active_displays(struct bar_manager* bar_manager) {
   bar_manager->active_displays = 0;
   for (int i = 0; i < bar_manager->bar_count; i++) {
-    bar_manager->active_displays |= 1 << bar_manager->bars[i]->adid;
+    bar_manager->active_displays |= bar_mask_for_index(bar_manager->bars[i]->adid);
   }
 
   bar_manager->active_adid = display_active_display_adid();
