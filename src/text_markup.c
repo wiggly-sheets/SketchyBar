@@ -9,7 +9,7 @@ struct markup_run {
   CFIndex offset;
 };
 
-const unsigned char* text_markup_sgr_escape_end(const unsigned char* p) {
+static const unsigned char* text_markup_sgr_escape_end(const unsigned char* p) {
   if (!p || p[0] != 0x1b || p[1] != '[') return NULL;
   const unsigned char* q = p + 2;
   while ((*q >= '0' && *q <= '9') || *q == ';') q++;
@@ -133,8 +133,9 @@ CFAttributedStringRef text_markup_create_attributed_string(struct text* text) {
     CFIndex end = (i + 1 < run_count) ? runs[i + 1].offset : total;
     if (end <= runs[i].offset) continue;
     CFRange range = CFRangeMake(runs[i].offset, end - runs[i].offset);
-    CFAttributedStringSetAttribute(attr_string, range,
-                                   kCTFontAttributeName, text->font.ct_font);
+    if (text->font.ct_font)
+      CFAttributedStringSetAttribute(attr_string, range,
+                                     kCTFontAttributeName, text->font.ct_font);
     if (runs[i].explicit && runs[i].color) {
       CFAttributedStringSetAttribute(attr_string, range,
                                      kCTForegroundColorAttributeName, runs[i].color);

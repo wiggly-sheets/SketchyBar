@@ -360,6 +360,227 @@ static void test_ring_arc_angle(void) {
   expect(fabsf(cosf(counterclockwise_end) + 1.f) < 1e-4f
          && fabsf(sinf(counterclockwise_end)) < 1e-4f,
          "counterclockwise quarter arc ends at left");
+
+  // 270 degrees plus 65536 whole turns, exactly representable as a float.
+  ring.start_angle = 23593230.f;
+  ring.clockwise = true;
+  float huge_clockwise_end = ring_arc_angle(&ring, 0.25f);
+  expect(fabsf(cosf(huge_clockwise_end) - 1.f) < 1e-4f
+         && fabsf(sinf(huge_clockwise_end)) < 1e-4f,
+         "huge clockwise quarter arc ends at right");
+
+  ring.clockwise = false;
+  float huge_counterclockwise_end = ring_arc_angle(&ring, 0.25f);
+  expect(fabsf(cosf(huge_counterclockwise_end) + 1.f) < 1e-4f
+         && fabsf(sinf(huge_counterclockwise_end)) < 1e-4f,
+         "huge counterclockwise quarter arc ends at left");
+}
+
+// Markup rendering skips the invalid UTF-8 byte, so the two spaces after it
+// are the rendered leading spaces and must count like plain "  AB".
+static void test_markup_leading_spaces_after_invalid_utf8(void) {
+  struct text plain = { 0 };
+  text_init(&plain);
+  text_set_string(&plain, string_copy("  AB"), true);
+
+  struct text markup = { 0 };
+  text_init(&markup);
+  markup.markup = true;
+  text_set_string(&markup,
+                  string_copy("\x1b[38;2;255;0;0m\xff  AB"), true);
+
+  expect(fabs((double)markup.width - (double)plain.width) < 1.0,
+         "markup leading spaces after skipped byte count");
+  text_destroy(&plain);
+  text_destroy(&markup);
+}
+
+// An empty image load destroys an existing image/link and must report the
+// refresh without running the success tail that would resurrect a path.
+static void test_image_empty_load_clears(void) {
+  struct image image = { 0 };
+  struct image artwork = { 0 };
+  image_init(&image);
+  image_init(&artwork);
+
+  CGColorSpaceRef color_space = CGColorSpaceCreateDeviceRGB();
+  CGContextRef bitmap = CGBitmapContextCreate(NULL, 1, 1, 8, 4, color_space,
+                                              kCGImageAlphaPremultipliedLast);
+  CGColorSpaceRelease(color_space);
+  CGImageRef pixel = CGBitmapContextCreateImage(bitmap);
+  CGContextRelease(bitmap);
+  image_set_image(&image, pixel, (CGRect){{0, 0}, {10, 20}}, true);
+  image.link = &artwork;
+
+  expect(image_load(&image, string_copy(""), stderr),
+         "empty load after image reports refresh");
+  expect(image.image_ref == NULL && image.link == NULL && image.path == NULL,
+         "empty load clears image, link and path");
+  expect(!image.enabled && CGSizeEqualToSize(image.size, CGSizeZero)
+         && CGRectEqualToRect(image.bounds, CGRectZero)
+         && CGSizeEqualToSize(image_get_size(&image), CGSizeZero),
+         "empty load clears enabled state and size");
+
+  CGColorSpaceRef color_space2 = CGColorSpaceCreateDeviceRGB();
+  CGContextRef bitmap2 = CGBitmapContextCreate(NULL, 1, 1, 8, 4, color_space2,
+                                               kCGImageAlphaPremultipliedLast);
+  CGColorSpaceRelease(color_space2);
+  CGImageRef pixel2 = CGBitmapContextCreateImage(bitmap2);
+  CGContextRelease(bitmap2);
+  image_set_image(&image, pixel2, (CGRect){{0, 0}, {10, 20}}, true);
+  image_destroy(&image);
+  expect(!image.enabled && CGSizeEqualToSize(image.size, CGSizeZero)
+         && CGRectEqualToRect(image.bounds, CGRectZero)
+         && CGSizeEqualToSize(image_get_size(&image), CGSizeZero),
+         "image_destroy clears enabled state and size");
+  image_destroy(&artwork);
+}
+
+static void test_badge_padding_saturation(void) {
+  struct badge badge = { 0 };
+  badge_init(&badge);
+  badge_set_value(&badge, string_copy("A"));
+  badge.background.enabled = true;
+  badge.background.padding_left = 2147483647;
+  badge.background.padding_right = 2147483647;
+  badge_calculate_bounds(&badge, CGRectMake(0, 0, 10, 10));
+  expect((uint32_t)badge.background.bounds.size.width == UINT32_MAX,
+         "badge padding total saturates at UINT32_MAX");
+  badge_destroy(&badge);
+}
+
+static void test_ring_line_width_parse(void) {
+  struct ring ring = { 0 };
+  ring_init(&ring);
+  struct token property = { PROPERTY_LINE_WIDTH, strlen(PROPERTY_LINE_WIDTH) };
+
+  char nan_message[8] = "nan";
+  expect(!ring_parse_sub_domain(&ring, stderr, property, nan_message),
+         "nan line_width rejected");
+  expect(ring.line_width == 2.f, "nan line_width leaves value unchanged");
+
+  char inf_message[8] = "inf";
+  expect(!ring_parse_sub_domain(&ring, stderr, property, inf_message),
+         "inf line_width rejected");
+  expect(ring.line_width == 2.f, "inf line_width leaves value unchanged");
+  ring_destroy(&ring);
+}
+
+static void test_slider_knob_font_refresh(void) {
+  struct slider slider = { 0 };
+  slider_init(&slider);
+  text_set_string(&slider.knob, string_copy("AB"), true);
+  float old_height = slider.knob.bounds.size.height;
+  expect(old_height > 0.f, "knob has bounds before font change");
+
+  font_set_size(&slider.knob.font, 28.f);
+  slider.percentage = 50;
+  slider_calculate_bounds(&slider, 0, 0);
+  expect(slider.knob.bounds.size.height > old_height,
+         "knob font change refreshes bounds height");
+  expect(fabs((double)slider.knob.bounds.origin.x
+              - (50.0 - (double)slider.knob.bounds.size.width / 2.0)) < 1.5,
+         "knob offset uses refreshed width at 50 percent");
+  slider_destroy(&slider);
+}
+
+static void test_text_copy_scalars(void) {
+  struct text source = { 0 };
+  struct text target = { 0 };
+  text_init(&source);
+  text_init(&target);
+  text_set_string(&source, string_copy("ABC"), true);
+  source.drawing = false;
+  source.highlight = true;
+  source.has_const_width = true;
+  source.custom_width = 123;
+  source.x_offset = 7;
+  source.y_offset = -3;
+  source.padding_left = 4;
+  source.padding_right = 5;
+  source.max_chars = 9;
+  source.align = SLOT_RIGHT;
+  source.scroll_duration = 77;
+  source.scroll = 12.5f;
+  color_set_hex(&source.color, 0x11223344);
+  color_set_hex(&source.highlight_color, 0x55667788);
+  source.shadow.enabled = true;
+  color_set_hex(&source.shadow.color, 0x99aabbcc);
+
+  text_destroy(&target);
+  text_copy(&target, &source);
+  expect(!target.drawing && target.highlight && target.has_const_width
+         && target.custom_width == 123 && target.x_offset == 7
+         && target.y_offset == -3 && target.padding_left == 4
+         && target.padding_right == 5 && target.max_chars == 9
+         && target.align == SLOT_RIGHT && target.scroll_duration == 77
+         && target.scroll == 12.5f && target.color.hex == 0x11223344
+         && target.highlight_color.hex == 0x55667788
+         && target.shadow.enabled && target.shadow.color.hex == 0x99aabbcc,
+         "text_copy carries scalar state");
+  text_destroy(&source);
+  text_destroy(&target);
+}
+
+static char* read_stream_contents(FILE* stream) {
+  fflush(stream);
+  long size = ftell(stream);
+  rewind(stream);
+  char* buffer = calloc((size_t)size + 1, 1);
+  if (buffer && fread(buffer, 1, (size_t)size, stream) != (size_t)size) {
+    free(buffer);
+    return NULL;
+  }
+  return buffer;
+}
+
+static void test_serialize_font_state(void) {
+  struct text text = { 0 };
+  text_init(&text);
+  text.max_chars = 5;
+  text.font.features = string_copy("kern:1");
+  text.font.typographical_width = true;
+
+  FILE* stream = tmpfile();
+  expect(stream != NULL, "text serialize tmpfile opens");
+  if (stream) {
+    text_serialize(&text, "", stream);
+    char* output = read_stream_contents(stream);
+    expect(output != NULL, "text serialize read back");
+    if (output) {
+      expect(strstr(output, "\"max_chars\": 5") != NULL,
+             "text serialize emits max_chars");
+      expect(strstr(output, "\"font_features\": \"kern:1\"") != NULL,
+             "text serialize emits font features");
+      expect(strstr(output, "\"font_typographical_width\": \"on\"") != NULL,
+             "text serialize emits typographical width");
+      free(output);
+    }
+    fclose(stream);
+  }
+  text_destroy(&text);
+
+  struct badge badge = { 0 };
+  badge_init(&badge);
+  badge.font.features = string_copy("liga:1");
+  badge.font.typographical_width = true;
+
+  stream = tmpfile();
+  expect(stream != NULL, "badge serialize tmpfile opens");
+  if (stream) {
+    badge_serialize(&badge, "", stream);
+    char* output = read_stream_contents(stream);
+    expect(output != NULL, "badge serialize read back");
+    if (output) {
+      expect(strstr(output, "\"font_features\": \"liga:1\"") != NULL,
+             "badge serialize emits font features");
+      expect(strstr(output, "\"font_typographical_width\": \"on\"") != NULL,
+             "badge serialize emits typographical width");
+      free(output);
+    }
+    fclose(stream);
+  }
+  badge_destroy(&badge);
 }
 
 int main(void) {
@@ -564,6 +785,13 @@ int main(void) {
   test_max_chars_markup_conflict();
   test_slider_width_guard();
   test_ring_arc_angle();
+  test_markup_leading_spaces_after_invalid_utf8();
+  test_image_empty_load_clears();
+  test_badge_padding_saturation();
+  test_ring_line_width_parse();
+  test_slider_knob_font_refresh();
+  test_text_copy_scalars();
+  test_serialize_font_state();
 
   printf("plain=%.2f markup=%.2f %s\n", plain_width, markup_width,
          failures ? "FAIL" : "PASS markup");

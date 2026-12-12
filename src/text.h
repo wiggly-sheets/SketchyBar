@@ -1,16 +1,97 @@
 #pragma once
 #include <CoreText/CoreText.h>
+#include <errno.h>
+#include <stdlib.h>
+#include <string.h>
 #include "background.h"
 #include "badge.h"
 #include "font.h"
 #include "text_line.h"
 
-static inline uint32_t ceil_positive_float_to_uint32(float value) {
-  if (!(value > 0.f)) return 0;
-  if (value >= (float)UINT32_MAX) return UINT32_MAX;
+static inline uint32_t ceil_positive_float_to_uint32(CGFloat value) {
+  if (!(value > 0)) return 0;
+  if (value >= (CGFloat)UINT32_MAX) return UINT32_MAX;
 
   uint32_t integer = (uint32_t)value;
-  return value > (float)integer ? integer + 1 : integer;
+  return value > (CGFloat)integer ? integer + 1 : integer;
+}
+
+static inline bool token_to_int64(struct token token, int64_t* out) {
+  if (!token.text || token.length == 0) return false;
+
+  const char* text = token.text;
+  uint32_t length = token.length;
+  uint32_t i = 0;
+  bool negative = false;
+  if (text[i] == '-' || text[i] == '+') {
+    negative = text[i] == '-';
+    i++;
+    if (i >= length) return false;
+  }
+
+  uint32_t base = 10;
+  if (text[i] == '0' && i + 2 < length
+      && (text[i + 1] == 'x' || text[i + 1] == 'X')) {
+    char after = text[i + 2];
+    bool hex_digit = (after >= '0' && after <= '9')
+                     || (after >= 'a' && after <= 'f')
+                     || (after >= 'A' && after <= 'F');
+    if (hex_digit) {
+      base = 16;
+      i += 2;
+    }
+  } else if (text[i] == '0' && i + 1 < length) {
+    base = 8;
+  }
+
+  uint64_t limit = negative ? (uint64_t)INT64_MAX + 1u : (uint64_t)INT64_MAX;
+  uint64_t value = 0;
+  bool any_digit = false;
+  for (; i < length; i++) {
+    char c = text[i];
+    uint32_t digit;
+    if (c >= '0' && c <= '9') digit = (uint32_t)(c - '0');
+    else if (c >= 'a' && c <= 'z') digit = (uint32_t)(c - 'a' + 10);
+    else if (c >= 'A' && c <= 'Z') digit = (uint32_t)(c - 'A' + 10);
+    else return false;
+    if (digit >= base) return false;
+    if (value > (limit - digit) / base) return false;
+    value = value * base + digit;
+    any_digit = true;
+  }
+  if (!any_digit) return false;
+
+  if (negative) {
+    *out = value == (uint64_t)INT64_MAX + 1u ? INT64_MIN : -(int64_t)value;
+  } else {
+    *out = (int64_t)value;
+  }
+  return true;
+}
+
+static inline bool align_token_value(struct token token, char* align,
+                                     bool allow_side_alignment) {
+  if (token_equals(token, "left")) {
+    *align = SLOT_LEFT;
+    return true;
+  }
+  if (token_equals(token, "center") || token_equals(token, "centre")) {
+    *align = SLOT_CENTER;
+    return true;
+  }
+  if (token_equals(token, "right")) {
+    *align = SLOT_RIGHT;
+    return true;
+  }
+  if (allow_side_alignment && token_equals(token, "top")) {
+    *align = BAR_SIDE_TOP;
+    return true;
+  }
+  if (allow_side_alignment && token_equals(token, "bottom")) {
+    *align = BAR_SIDE_BOTTOM;
+    return true;
+  }
+  return false;
 }
 
 struct text {
@@ -38,9 +119,6 @@ struct text {
 
   struct font font;
   struct text_line line;
-  // Baked markup runs for line (NULL unless markup); the shadow pass copies
-  // them to override run colours without re-parsing.
-  CFAttributedStringRef line_attributed;
   struct color color;
   struct color highlight_color;
   struct shadow shadow;
@@ -56,7 +134,8 @@ uint32_t text_get_height(struct text* text);
 bool text_set_string(struct text* text, char* string, bool forced);
 bool text_set_font(struct text* text, char* font_string, bool forced);
 // Precondition: text must already be destroyed/cleared; text_copy never
-// frees dest contents. Copies font, markup, string, badge and background;
+// frees dest contents. Copies scalar state by struct assignment, drops the
+// shared pointers, then deepens font, string, badge and background;
 // background_copy carries the full image state (path, symbol_name, data_ref).
 void text_copy(struct text* text, struct text* source);
 
@@ -80,5 +159,4 @@ void text_line_measure(struct text_line* line,
                        CGRect* bounds,
                        float* width,
                        float* advance,
-                       const char* string,
                        bool count_leading_spaces);

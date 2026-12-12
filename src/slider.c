@@ -3,8 +3,9 @@
 #include "animation.h"
 
 static bool slider_set_width(struct slider* slider, uint32_t width) {
-  // The drag position is divided by this width; zero is never valid.
-  if (width == 0) return false;
+  // The drag position is divided by this width; zero is never valid. The cap
+  // keeps the signed bar-item length sum from wrapping.
+  if (width == 0 || width > SLIDER_WIDTH_MAX) return false;
   if (width == slider->background.bounds.size.width) return false;
   slider->background.bounds.size.width = width;
   return true;
@@ -76,8 +77,9 @@ void slider_clear_pointers(struct slider* slider) {
 
 void slider_setup(struct slider* slider, uint32_t width) {
   // The add-message path already rejects zero; clamp any other caller so a
-  // drag can never divide by zero.
-  slider->background.bounds.size.width = width > 0 ? width : 1;
+  // drag can never divide by zero and the length stays within the cap.
+  slider->background.bounds.size.width = width == 0 ? 1
+                                         : width > SLIDER_WIDTH_MAX ? SLIDER_WIDTH_MAX : width;
   background_set_enabled(&slider->background, true);
   background_set_enabled(&slider->foreground, true);
 }
@@ -87,6 +89,9 @@ uint32_t slider_get_length(struct slider* slider) {
 }
 
 void slider_calculate_bounds(struct slider* slider, uint32_t x, uint32_t y) {
+  if (slider->knob.font.font_changed && slider->knob.string)
+    text_set_string(&slider->knob, slider->knob.string, true);
+
   background_calculate_bounds(&slider->background,
                               x,
                               y,
@@ -150,30 +155,18 @@ struct slider_subdomain_context {
   bool needs_refresh;
 };
 
-static struct token slider_subdomain_token(const char* property) {
-  return (struct token){ (char*)property, strlen(property) };
-}
-
 static bool slider_subdomain_background(FILE* rsp, const char* property, char* message, void* context) {
   struct slider_subdomain_context* subdomain_context = context;
   struct slider* slider = subdomain_context->slider;
-  // Colour belongs to background only: parsing it into foreground would
-  // register colour animations a reset cannot reliably cancel, and a
-  // set_color reset would re-enable a disabled foreground. Skip it there.
+  // Parse once into the background. Colour belongs there only: mirroring it
+  // into the foreground would register colour animations a reset cannot
+  // reliably cancel, and a set_color reset would re-enable a disabled
+  // foreground. Non-colour state is mirrored into the foreground instead of
+  // parsing (and decoding/responding) twice.
   const char* first_dot = strchr(property, '.');
   struct token first_segment = { (char*)property,
                                  first_dot ? (int)(first_dot - property)
                                            : (int)strlen(property) };
-  if (!token_equals(first_segment, PROPERTY_COLOR)) {
-    // Each parse mutates '.' in its token buffer, so use a fresh copy.
-    char* foreground_property = string_copy((char*)property);
-    struct token foreground_token = { foreground_property, strlen(foreground_property) };
-    background_parse_sub_domain(&slider->foreground,
-                                rsp,
-                                foreground_token,
-                                message                 );
-    free(foreground_property);
-  }
   char* background_property = string_copy((char*)property);
   struct token background_token = { background_property, strlen(background_property) };
   subdomain_context->needs_refresh = background_parse_sub_domain(&slider->background,
@@ -181,6 +174,12 @@ static bool slider_subdomain_background(FILE* rsp, const char* property, char* m
                                                                  background_token,
                                                                  message                 );
   free(background_property);
+
+  if (!token_equals(first_segment, PROPERTY_COLOR)) {
+    struct color foreground_color = slider->foreground.color;
+    background_copy(&slider->foreground, &slider->background);
+    slider->foreground.color = foreground_color;
+  }
   return true;
 }
 
@@ -188,7 +187,7 @@ static bool slider_subdomain_knob(FILE* rsp, const char* property, char* message
   struct slider_subdomain_context* subdomain_context = context;
   subdomain_context->needs_refresh = text_parse_sub_domain(&subdomain_context->slider->knob,
                                                            rsp,
-                                                           slider_subdomain_token(property),
+                                                           token_from_cstr(property),
                                                            message                 );
   return true;
 }
@@ -197,11 +196,15 @@ bool slider_parse_sub_domain(struct slider* slider, FILE* rsp, struct token prop
   bool needs_refresh = false;
   if (token_equals(property, PROPERTY_PERCENTAGE)) {
     struct token token = get_token(&message);
+    int64_t percentage;
+    if (!token_to_int64(token, &percentage)) percentage = 0;
+    if (percentage < 0) percentage = 0;
+    if (percentage > 100) percentage = 100;
     if (!slider->is_dragged) {
       ANIMATE(slider_set_percentage,
               slider,
               slider->percentage,
-              token_to_uint32t(token));
+              (uint32_t)percentage);
     }
   }
   else if (token_equals(property, PROPERTY_HIGHLIGHT_COLOR)) {
@@ -213,9 +216,11 @@ bool slider_parse_sub_domain(struct slider* slider, FILE* rsp, struct token prop
   }
   else if (token_equals(property, PROPERTY_WIDTH)) {
     struct token token = get_token(&message);
-    int width = token_to_int(token);
-    if (width <= 0) {
+    int64_t width;
+    if (!token_to_int64(token, &width) || width <= 0) {
       respond(rsp, "[!] Slider: width must be positive\n");
+    } else if (width > SLIDER_WIDTH_MAX) {
+      respond(rsp, "[!] Slider: width must be at most %u\n", SLIDER_WIDTH_MAX);
     } else if (!slider->is_dragged) {
       ANIMATE(slider_set_width,
               slider,

@@ -21,7 +21,6 @@ static void badge_prepare_line(struct badge* badge) {
                     &badge->bounds,
                     &badge->width,
                     &badge->advance,
-                    badge->string,
                     true);
 }
 
@@ -233,7 +232,9 @@ void badge_calculate_bounds(struct badge* badge, CGRect parent) {
                           ? (int64_t)badge->background.padding_right : 0;
   uint32_t content_width = badge_get_box_width(badge);
   int64_t total_width = (int64_t)content_width + padding_left + padding_right;
-  uint32_t box_width = total_width > 0 ? (uint32_t)total_width : 0;
+  uint32_t box_width = total_width <= 0 ? 0
+                       : total_width >= (int64_t)UINT32_MAX ? UINT32_MAX
+                       : (uint32_t)total_width;
   CGFloat text_width = badge_get_text_width(badge);
   // bounds.size.height is derived output that layout overwrites
   // (background.h); read the configured override through its accessor.
@@ -244,8 +245,9 @@ void badge_calculate_bounds(struct badge* badge, CGRect parent) {
       && badge->background.enabled
       && badge->background.image.enabled) {
     CGSize image_size = image_get_size(&badge->background.image);
-    if (image_size.height > box_height)
-      box_height = image_size.height;
+    uint32_t image_height = ceil_positive_float_to_uint32(image_size.height);
+    if (image_height > box_height)
+      box_height = image_height;
   }
   CGRect box = {{0, 0}, {box_width, box_height}};
 
@@ -291,25 +293,18 @@ void badge_calculate_bounds(struct badge* badge, CGRect parent) {
   box.origin.x += badge->x_offset;
   box.origin.y += badge->y_offset;
 
-  if (badge->advance_centering) {
-    if (badge->align == SLOT_CENTER) {
-      badge->bounds.origin.x = box.origin.x + padding_left
-                               + ((CGFloat)content_width - text_width) / 2.f;
-    } else if (badge->align == SLOT_RIGHT) {
-      badge->bounds.origin.x = box.origin.x + padding_left
-                               + (CGFloat)content_width - text_width;
-    } else {
-      badge->bounds.origin.x = box.origin.x + padding_left;
-    }
-  } else if (badge->align == SLOT_CENTER) {
-    badge->bounds.origin.x = box.origin.x + padding_left
-                             + (CGFloat)((int)content_width - (int)text_width) / 2.f;
-  } else if (badge->align == SLOT_RIGHT) {
-    badge->bounds.origin.x = box.origin.x + padding_left
-                             + (int)content_width - (int)text_width;
-  } else {
-    badge->bounds.origin.x = box.origin.x + padding_left;
+  CGFloat align_offset = 0.f;
+  switch (badge->align) {
+    case SLOT_CENTER:
+      align_offset = ((CGFloat)content_width - text_width) / 2.f;
+      break;
+    case SLOT_RIGHT:
+      align_offset = (CGFloat)content_width - text_width;
+      break;
+    default:
+      break;
   }
+  badge->bounds.origin.x = box.origin.x + padding_left + align_offset;
   badge->bounds.origin.x += badge->text_x_offset;
 
   badge->bounds.origin.y = CGRectGetMidY(box)
@@ -376,12 +371,15 @@ void badge_serialize(struct badge* badge, char* indent, FILE* rsp) {
   char* escaped_string = escape_string(badge->string);
   char* escaped_family = escape_string(badge->font.family);
   char* escaped_style = escape_string(badge->font.style);
+  char* escaped_features = escape_string(badge->font.features);
   fprintf(rsp, "%s\"value\": \"%s\",\n"
                "%s\"drawing\": \"%s\",\n"
                "%s\"color\": \"0x%x\",\n"
                "%s\"x_offset\": %d,\n"
                "%s\"y_offset\": %d,\n"
                "%s\"font\": \"%s:%s:%.2f\",\n"
+               "%s\"font_features\": \"%s\",\n"
+               "%s\"font_typographical_width\": \"%s\",\n"
                "%s\"width\": %d,\n"
                "%s\"align\": \"%s\",\n"
                "%s\"anchor\": \"%s\",\n"
@@ -397,6 +395,8 @@ void badge_serialize(struct badge* badge, char* indent, FILE* rsp) {
                indent, badge->y_offset,
                indent, escaped_family ? escaped_family : "(null)",
                escaped_style ? escaped_style : "(null)", badge->font.size,
+               indent, escaped_features ? escaped_features : "",
+               indent, format_bool(badge->font.typographical_width),
                indent, badge->has_const_width ? (int)badge->custom_width : -1,
                indent, align,
                indent, badge_anchor_to_string(badge->anchor),
@@ -409,11 +409,78 @@ void badge_serialize(struct badge* badge, char* indent, FILE* rsp) {
   if (escaped_string) free(escaped_string);
   if (escaped_family) free(escaped_family);
   if (escaped_style) free(escaped_style);
+  if (escaped_features) free(escaped_features);
 
   char* deeper_indent = indent_deeper(indent);
   background_serialize(&badge->background, deeper_indent, rsp, true);
   fprintf(rsp, "\n%s}", indent);
   free(deeper_indent);
+}
+
+struct badge_subdomain_context {
+  struct badge* badge;
+  bool result;
+};
+
+static bool badge_subdomain_font(FILE* rsp, const char* property, char* message, void* context) {
+  struct badge_subdomain_context* subdomain_context = context;
+  subdomain_context->result = font_parse_sub_domain(&subdomain_context->badge->font,
+                                                    rsp,
+                                                    token_from_cstr(property),
+                                                    message);
+  return true;
+}
+
+static bool badge_subdomain_color(FILE* rsp, const char* property, char* message, void* context) {
+  struct badge_subdomain_context* subdomain_context = context;
+  subdomain_context->result = color_parse_sub_domain(&subdomain_context->badge->color,
+                                                     rsp,
+                                                     token_from_cstr(property),
+                                                     message);
+  return true;
+}
+
+static bool badge_subdomain_background(FILE* rsp, const char* property, char* message, void* context) {
+  struct badge_subdomain_context* subdomain_context = context;
+  subdomain_context->result = background_parse_sub_domain(&subdomain_context->badge->background,
+                                                          rsp,
+                                                          token_from_cstr(property),
+                                                          message);
+  return true;
+}
+
+static bool badge_subdomain_text_glyph(FILE* rsp, const char* property, char* message, struct badge_subdomain_context* subdomain_context, const char* subdom) {
+  bool needs_refresh = false;
+  struct token entry = token_from_cstr(property);
+  if (token_equals(entry, PROPERTY_XOFFSET)) {
+    struct token token = get_token(&message);
+    ANIMATE(badge_set_text_xoffset,
+            subdomain_context->badge,
+            subdomain_context->badge->text_x_offset,
+            token_to_int(token));
+  }
+  else if (token_equals(entry, PROPERTY_YOFFSET)) {
+    struct token token = get_token(&message);
+    ANIMATE(badge_set_text_yoffset,
+            subdomain_context->badge,
+            subdomain_context->badge->text_y_offset,
+            token_to_int(token));
+  }
+  else {
+    respond(rsp, "[!] Badge: Invalid %s property '%s'\n",
+            subdom,
+            entry.text  );
+  }
+  subdomain_context->result = needs_refresh;
+  return true;
+}
+
+static bool badge_subdomain_text(FILE* rsp, const char* property, char* message, void* context) {
+  return badge_subdomain_text_glyph(rsp, property, message, context, SUB_DOMAIN_TEXT);
+}
+
+static bool badge_subdomain_glyph(FILE* rsp, const char* property, char* message, void* context) {
+  return badge_subdomain_text_glyph(rsp, property, message, context, SUB_DOMAIN_GLYPH);
 }
 
 bool badge_parse_sub_domain(struct badge* badge, FILE* rsp, struct token property, char* message) {
@@ -471,8 +538,14 @@ bool badge_parse_sub_domain(struct badge* badge, FILE* rsp, struct token propert
               token_to_int(token));
     }
   } else if (token_equals(property, PROPERTY_ALIGN)) {
+    struct token token = get_token(&message);
+    char align;
+    if (!align_token_value(token, &align, false)) {
+      respond(rsp, "[!] Badge: Invalid align '%.*s'\n", token.length, token.text);
+      return false;
+    }
     char prev = badge->align;
-    badge->align = get_token(&message).text[0];
+    badge->align = align;
     return prev != badge->align;
   } else if (token_equals(property, PROPERTY_ANCHOR)) {
     struct token token = get_token(&message);
@@ -487,45 +560,31 @@ bool badge_parse_sub_domain(struct badge* badge, FILE* rsp, struct token propert
     }
     needs_refresh = badge_set_anchor(badge, anchor);
   } else {
-    struct key_value_pair key_value_pair = get_key_value_pair(property.text,
-                                                              '.'           );
-    if (key_value_pair.key && key_value_pair.value) {
-      struct token subdom = { key_value_pair.key, strlen(key_value_pair.key) };
-      struct token entry = { key_value_pair.value,
-                             strlen(key_value_pair.value) };
-
-      if (token_equals(subdom, SUB_DOMAIN_FONT))
-        return font_parse_sub_domain(&badge->font, rsp, entry, message);
-      else if (token_equals(subdom, SUB_DOMAIN_COLOR))
-        return color_parse_sub_domain(&badge->color, rsp, entry, message);
-      else if (token_equals(subdom, SUB_DOMAIN_TEXT)
-               || token_equals(subdom, SUB_DOMAIN_GLYPH)) {
-        if (token_equals(entry, PROPERTY_XOFFSET)) {
-          struct token token = get_token(&message);
-          ANIMATE(badge_set_text_xoffset,
-                  badge,
-                  badge->text_x_offset,
-                  token_to_int(token));
-        }
-        else if (token_equals(entry, PROPERTY_YOFFSET)) {
-          struct token token = get_token(&message);
-          ANIMATE(badge_set_text_yoffset,
-                  badge,
-                  badge->text_y_offset,
-                  token_to_int(token));
-        }
-        else {
-          respond(rsp, "[!] Badge: Invalid %s property '%s'\n",
-                  subdom.text,
-                  entry.text  );
-        }
+    char* dot = memchr(property.text, '.', property.length);
+    if (dot && dot != property.text + property.length - 1) {
+      struct badge_subdomain_context subdomain_context = { badge, false };
+      const struct subdomain_entry subdomain_table[] = {
+        { SUB_DOMAIN_FONT,       badge_subdomain_font,       &subdomain_context },
+        { SUB_DOMAIN_COLOR,      badge_subdomain_color,      &subdomain_context },
+        { SUB_DOMAIN_TEXT,       badge_subdomain_text,       &subdomain_context },
+        { SUB_DOMAIN_GLYPH,      badge_subdomain_glyph,      &subdomain_context },
+        { SUB_DOMAIN_BACKGROUND, badge_subdomain_background, &subdomain_context },
+      };
+      if (dispatch_subdomain(rsp,
+                             property.text,
+                             message,
+                             subdomain_table,
+                             array_count(subdomain_table))) {
+        return subdomain_context.result;
       }
-      else if (token_equals(subdom, SUB_DOMAIN_BACKGROUND))
-        return background_parse_sub_domain(&badge->background, rsp, entry, message);
-      else
-        respond(rsp, "[!] Badge: Invalid subdomain '%s'\n", subdom.text);
-    } else {
-      respond(rsp, "[!] Badge: Invalid property '%s'\n", property.text);
+      respond(rsp,
+              "[!] Badge: Invalid subdomain '%.*s'\n",
+              (int)(dot - property.text),
+              property.text);
+    }
+    else {
+      respond(rsp, "[!] Badge: Invalid property '%.*s'\n",
+              (int)property.length, property.text);
     }
   }
 

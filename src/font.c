@@ -21,19 +21,40 @@ void font_register(char* font_path) {
   free(font_path);
 }
 
-void font_create_ctfont(struct font* font) {
+bool font_create_ctfont(struct font* font) {
 
-  CFStringRef family_ref = CFStringCreateWithCString(NULL,
-                                                     font->family,
-                                                     kCFStringEncodingUTF8);
+  CFStringRef family_ref = font->family
+                           ? CFStringCreateWithCString(NULL,
+                                                       font->family,
+                                                       kCFStringEncodingUTF8)
+                           : NULL;
+  if (!family_ref) {
+    // Invalid UTF-8 (or missing) family: creation falls back to an ASCII
+    // default instead of feeding NULL into the descriptor dictionaries.
+    family_ref = CFStringCreateWithCString(NULL, "Helvetica",
+                                           kCFStringEncodingUTF8);
+  }
 
-  CFStringRef style_ref = CFStringCreateWithCString(NULL,
-                                                    font->style,
-                                                    kCFStringEncodingUTF8);
+  CFStringRef style_ref = font->style
+                          ? CFStringCreateWithCString(NULL,
+                                                      font->style,
+                                                      kCFStringEncodingUTF8)
+                          : NULL;
+  if (!style_ref) {
+    style_ref = CFStringCreateWithCString(NULL, "Regular",
+                                          kCFStringEncodingUTF8);
+  }
 
   CFNumberRef size_ref = CFNumberCreate(NULL,
                                         kCFNumberFloat32Type,
                                         &font->size          );
+
+  if (!family_ref || !style_ref || !size_ref) {
+    if (family_ref) CFRelease(family_ref);
+    if (style_ref) CFRelease(style_ref);
+    if (size_ref) CFRelease(size_ref);
+    return false;
+  }
 
   const void *keys[] = { kCTFontFamilyNameAttribute,
                          kCTFontStyleNameAttribute,
@@ -47,15 +68,46 @@ void font_create_ctfont(struct font* font) {
                                             &kCFTypeDictionaryKeyCallBacks,
                                             &kCFTypeDictionaryValueCallBacks);
 
+  if (!attr) {
+    CFRelease(size_ref);
+    CFRelease(style_ref);
+    CFRelease(family_ref);
+    return false;
+  }
+
   CTFontDescriptorRef descriptor = CTFontDescriptorCreateWithAttributes(attr);
 
-  if (font->ct_font) CFRelease(font->ct_font);
+  if (!descriptor) {
+    CFRelease(attr);
+    CFRelease(size_ref);
+    CFRelease(style_ref);
+    CFRelease(family_ref);
+    return false;
+  }
 
   if (font->features) {
     char* features_copy = string_copy(font->features);
+    if (!features_copy) {
+      CFRelease(descriptor);
+      CFRelease(attr);
+      CFRelease(size_ref);
+      CFRelease(style_ref);
+      CFRelease(family_ref);
+      return false;
+    }
+
     char* feature = strtok(features_copy, ",");
 
     CFMutableArrayRef settings = CFArrayCreateMutable(NULL, 0, &kCFTypeArrayCallBacks);
+    if (!settings) {
+      free(features_copy);
+      CFRelease(descriptor);
+      CFRelease(attr);
+      CFRelease(size_ref);
+      CFRelease(style_ref);
+      CFRelease(family_ref);
+      return false;
+    }
 
     while (feature) {
       int feature_name = 0;
@@ -64,6 +116,13 @@ void font_create_ctfont(struct font* font) {
       if (sscanf(feature, "%d:%d", &feature_name, &feature_selector) == 2) {
         CFNumberRef name = CFNumberCreate(NULL, kCFNumberIntType, &feature_name);
         CFNumberRef value = CFNumberCreate(NULL, kCFNumberIntType, &feature_selector);
+
+        if (!name || !value) {
+          if (name) CFRelease(name);
+          if (value) CFRelease(value);
+          feature = strtok(NULL, ",");
+          continue;
+        }
 
         const void* setting_keys[] = { kCTFontFeatureTypeIdentifierKey,
                                        kCTFontFeatureSelectorIdentifierKey };
@@ -75,6 +134,13 @@ void font_create_ctfont(struct font* font) {
                                                      array_count(setting_keys),
                                                      &kCFTypeDictionaryKeyCallBacks,
                                                      &kCFTypeDictionaryValueCallBacks);
+
+        if (!setting) {
+          CFRelease(name);
+          CFRelease(value);
+          feature = strtok(NULL, ",");
+          continue;
+        }
 
         CFArrayAppendValue(settings, setting);
 
@@ -97,6 +163,13 @@ void font_create_ctfont(struct font* font) {
         CFStringRef tag = CFStringCreateWithCString(NULL, feature, kCFStringEncodingUTF8);
         CFNumberRef value = CFNumberCreate(NULL, kCFNumberIntType, &feature_value);
 
+        if (!tag || !value) {
+          if (tag) CFRelease(tag);
+          if (value) CFRelease(value);
+          feature = strtok(NULL, ",");
+          continue;
+        }
+
         const void* setting_keys[] = { kCTFontOpenTypeFeatureTag,
                                        kCTFontOpenTypeFeatureValue };
         const void* setting_values[] = { tag, value };
@@ -107,6 +180,13 @@ void font_create_ctfont(struct font* font) {
                                                      array_count(setting_keys),
                                                      &kCFTypeDictionaryKeyCallBacks,
                                                      &kCFTypeDictionaryValueCallBacks);
+
+        if (!setting) {
+          CFRelease(value);
+          CFRelease(tag);
+          feature = strtok(NULL, ",");
+          continue;
+        }
 
         CFArrayAppendValue(settings, setting);
 
@@ -129,24 +209,38 @@ void font_create_ctfont(struct font* font) {
                                                         &kCFTypeDictionaryKeyCallBacks,
                                                         &kCFTypeDictionaryValueCallBacks);
 
-      CTFontDescriptorRef new_descriptor = CTFontDescriptorCreateCopyWithAttributes(descriptor, feature_attr);
-      CFRelease(descriptor);
-      descriptor = new_descriptor;
-
-      CFRelease(feature_attr);
+      if (feature_attr) {
+        CTFontDescriptorRef new_descriptor = CTFontDescriptorCreateCopyWithAttributes(descriptor, feature_attr);
+        if (new_descriptor) {
+          CFRelease(descriptor);
+          descriptor = new_descriptor;
+        }
+        CFRelease(feature_attr);
+      }
     }
 
     CFRelease(settings);
     free(features_copy);
   }
 
-  font->ct_font = CTFontCreateWithFontDescriptor(descriptor, 0.0, NULL);
+  CTFontRef new_font = CTFontCreateWithFontDescriptor(descriptor, 0.0, NULL);
+  if (new_font) {
+    if (font->ct_font) CFRelease(font->ct_font);
+    font->ct_font = new_font;
+  }
 
   CFRelease(descriptor);
   CFRelease(attr);
   CFRelease(size_ref);
   CFRelease(style_ref);
   CFRelease(family_ref);
+  return new_font != NULL;
+}
+
+bool font_ensure_current(struct font* font) {
+  if (!font->font_changed) return font->ct_font != NULL;
+  if (font_create_ctfont(font)) font->font_changed = false;
+  return font->ct_font != NULL;
 }
 
 void font_init(struct font* font) {
@@ -158,7 +252,7 @@ void font_init(struct font* font) {
   font->style = string_copy("Bold");
   font->family = string_copy("Hack Nerd Font");
   font->typographical_width = false;
-  font_create_ctfont(font);
+  font->font_changed = !font_create_ctfont(font);
 }
 
 bool font_set_style(struct font* font, char* style, bool forced) {

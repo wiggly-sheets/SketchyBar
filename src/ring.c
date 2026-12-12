@@ -24,9 +24,20 @@ static float ring_clamp_value(float value) {
 // Draw endpoint angle for a span fraction: the one place the start-angle
 // convention and clockwise sign live, shared by arc drawing and markers.
 float ring_arc_angle(struct ring* ring, float span) {
-  float start = -ring->start_angle * deg_to_rad;
+  float start = -fmodf(ring->start_angle, 360.f) * deg_to_rad;
   return ring->clockwise ? start - span * ring_full_circle
                          : start + span * ring_full_circle;
+}
+
+static float ring_clamped_line_width(struct ring* ring) {
+  if (!float_is_finite(ring->line_width) || !(ring->line_width > 0.f))
+    return 0.f;
+  return min(ring->line_width, (float)ring->width);
+}
+
+static float ring_radius(struct ring* ring) {
+  float radius = ((float)ring->width - ring_clamped_line_width(ring)) / 2.f;
+  return radius > 0.f ? radius : 0.f;
 }
 
 static const char* ring_bool_string(bool value) {
@@ -84,7 +95,7 @@ static bool ring_set_value(struct ring* ring, float value) {
 }
 
 static bool ring_set_width(struct ring* ring, int width) {
-  if (width <= 0) return false;
+  if (width <= 0 || width > RING_DIAMETER_MAX) return false;
 
   bool changed = false;
   uint32_t target_width = (uint32_t)width;
@@ -213,11 +224,7 @@ void ring_calculate_bounds(struct ring* ring, uint32_t x, uint32_t y) {
 
   if (!ring->marker.drawing) return;
 
-  float line_width = ring->line_width > 0.f
-                     ? min(ring->line_width, (float)ring->width)
-                     : 0.f;
-  float radius = ((float)ring->width - line_width) / 2.f;
-  if (radius < 0.f) radius = 0.f;
+  float radius = ring_radius(ring);
 
   CGPoint center = CGPointMake(ring->bounds.origin.x + ring->bounds.size.width / 2.f,
                                ring->bounds.origin.y + ring->bounds.size.height / 2.f);
@@ -242,13 +249,12 @@ void ring_calculate_bounds(struct ring* ring, uint32_t x, uint32_t y) {
 void ring_draw(struct ring* ring, CGContextRef context) {
   if (!ring->enabled || ring->width == 0) return;
 
-  float line_width = min(ring->line_width, (float)ring->width);
+  float line_width = ring_clamped_line_width(ring);
   bool draws_arc = line_width > 0.f
                    && (ring->track_color.a > 0.f
                        || (ring->color.a > 0.f && ring->value > 0.f));
   if (draws_arc) {
-    // width > 0 and line_width <= width, so the radius never goes negative.
-    float radius = ((float)ring->width - line_width) / 2.f;
+    float radius = ring_radius(ring);
 
     CGPoint center = CGPointMake(ring->bounds.origin.x + ring->bounds.size.width / 2.f,
                                  ring->bounds.origin.y + ring->bounds.size.height / 2.f);
@@ -336,15 +342,11 @@ struct ring_subdomain_context {
   bool needs_refresh;
 };
 
-static struct token ring_subdomain_token(const char* property) {
-  return (struct token){ (char*)property, strlen(property) };
-}
-
 static bool ring_subdomain_color(FILE* rsp, const char* property, char* message, void* context) {
   struct ring_subdomain_context* subdomain_context = context;
   subdomain_context->needs_refresh = color_parse_sub_domain(&subdomain_context->ring->color,
                                                             rsp,
-                                                            ring_subdomain_token(property),
+                                                            token_from_cstr(property),
                                                             message                 );
   return true;
 }
@@ -353,7 +355,7 @@ static bool ring_subdomain_track_color(FILE* rsp, const char* property, char* me
   struct ring_subdomain_context* subdomain_context = context;
   subdomain_context->needs_refresh = color_parse_sub_domain(&subdomain_context->ring->track_color,
                                                             rsp,
-                                                            ring_subdomain_token(property),
+                                                            token_from_cstr(property),
                                                             message                   );
   return true;
 }
@@ -361,7 +363,7 @@ static bool ring_subdomain_track_color(FILE* rsp, const char* property, char* me
 static bool ring_subdomain_marker(FILE* rsp, const char* property, char* message, void* context) {
   struct ring_subdomain_context* subdomain_context = context;
   struct ring* ring = subdomain_context->ring;
-  struct token entry = ring_subdomain_token(property);
+  struct token entry = token_from_cstr(property);
   char* message_cursor = message;
   if (token_equals(entry, PROPERTY_ICON)) {
     subdomain_context->needs_refresh = ring_set_marker_icon(ring, token_to_string(get_token(&message_cursor)));
@@ -387,7 +389,7 @@ static bool ring_subdomain_badge(FILE* rsp, const char* property, char* message,
   struct ring_subdomain_context* subdomain_context = context;
   subdomain_context->needs_refresh = badge_parse_sub_domain(&subdomain_context->ring->badge,
                                                             rsp,
-                                                            ring_subdomain_token(property),
+                                                            token_from_cstr(property),
                                                             message                 );
   return true;
 }
@@ -426,7 +428,7 @@ bool ring_parse_sub_domain(struct ring* ring, FILE* rsp, struct token property, 
   else if (token_equals(property, PROPERTY_LINE_WIDTH)) {
     struct token token = get_token(&message);
     float line_width = token_to_float(token);
-    if (line_width <= 0.f) {
+    if (!float_is_finite(line_width) || !(line_width > 0.f)) {
       respond(rsp, "[!] Ring: Invalid line_width '%s'\n", token.text);
     } else {
       ANIMATE_FLOAT(ring_set_line_width,
@@ -437,14 +439,14 @@ bool ring_parse_sub_domain(struct ring* ring, FILE* rsp, struct token property, 
   }
   else if (token_equals(property, PROPERTY_WIDTH)) {
     struct token token = get_token(&message);
-    int width = token_to_int(token);
-    if (width <= 0) {
+    int64_t width;
+    if (!token_to_int64(token, &width) || width <= 0 || width > RING_DIAMETER_MAX) {
       respond(rsp, "[!] Ring: Invalid width '%s'\n", token.text);
     } else {
       ANIMATE(ring_set_width,
               ring,
               ring->width,
-              width);
+              (int)width);
     }
   }
   else if (token_equals(property, PROPERTY_START_ANGLE)) {

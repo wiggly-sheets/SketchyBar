@@ -141,6 +141,7 @@ bool image_load(struct image* image, char* path, FILE* rsp) {
   char* res_path = resolve_path(path);
   struct image_load_data data = { NULL, NULL, 1.f, false };
   bool ok = false;
+  bool cleared = false;
 
   // Parse read-only: get_key_value_pair would mutate app at the dot,
   // corrupting path comparisons, stored path, and serialize/reload later.
@@ -159,8 +160,10 @@ bool image_load(struct image* image, char* path, FILE* rsp) {
     ok = image_load_symbol(image, app + 3, rsp, &data);
   else if (file_exists(res_path))
     ok = image_load_file(rsp, res_path, &data);
-  else if (strlen(res_path) == 0)
+  else if (strlen(res_path) == 0) {
+    cleared = image->image_ref || image->link;
     image_destroy(image);
+  }
   else
     respond(rsp, "[!] Image: File '%s' not found\n", res_path);
 
@@ -191,6 +194,10 @@ bool image_load(struct image* image, char* path, FILE* rsp) {
       begin_receiving_media_events();
       ok = image_set_link(image, &g_bar_manager.current_artwork);
     }
+  } else if (cleared) {
+    // Empty load destroyed an existing image/link: the caller must refresh,
+    // but the success tail above must not resurrect a path.
+    ok = true;
   }
 
   free(res_path);
@@ -239,6 +246,9 @@ bool image_set_image(struct image* image, CGImageRef new_image_ref, CGRect bound
     if (image->data_ref) CFRelease(image->data_ref);
     image->image_ref = NULL;
     image->data_ref = NULL;
+    image->enabled = false;
+    image->size = CGSizeZero;
+    image->bounds = CGRectZero;
     return false;
   }
   if (image->link) image_set_link(image, NULL);
@@ -348,16 +358,19 @@ static bool image_reload_symbol(struct image* image) {
 }
 
 CGSize image_get_size(struct image* image) {
+  int64_t y_offset_magnitude = image->y_offset < 0
+                               ? -(int64_t)image->y_offset
+                               : (int64_t)image->y_offset;
   return (CGSize){ .width = image->bounds.size.width
                             + image->padding_left
                             + image->padding_right
                             + (image->shadow.enabled
                                ? image->shadow.offset.x : 0),
                    .height = image->bounds.size.height
-                             + 2*abs(image->y_offset) };
+                             + 2 * (CGFloat)y_offset_magnitude };
 }
 
-void image_calculate_bounds(struct image* image, uint32_t x, uint32_t y) {
+void image_calculate_bounds(struct image* image, CGFloat x, CGFloat y) {
   if (image->link && image->link->image_ref) {
     float internal_scale = 32.f / CGImageGetHeight(image->link->image_ref);
     CGRect bounds = (CGRect){{0,0},
@@ -378,6 +391,9 @@ void image_draw(struct image* image, CGContextRef context) {
   if ((!image->link && !image->image_ref)
       || (image->link && !image->link->image_ref)) return;
 
+  CGFloat corner_radius = clamp_corner_radius(image->corner_radius,
+                                              image->bounds.size);
+
   if (image->shadow.enabled) {
     CGContextSaveGState(context);
     CGRect sbounds = shadow_get_bounds(&image->shadow, image->bounds);
@@ -386,11 +402,11 @@ void image_draw(struct image* image, CGContextRef context) {
     CGPathAddRoundedRect(path,
                          NULL,
                          sbounds,
-                         image->corner_radius,
-                         image->corner_radius);
+                         corner_radius,
+                         corner_radius);
 
     CGContextAddPath(context, path);
-    CGContextDrawPath(context, kCGPathFillStroke);
+    CGContextDrawPath(context, kCGPathFill);
     CFRelease(path);
 CGContextRestoreGState(context);
   }
@@ -404,14 +420,13 @@ CGContextRestoreGState(context);
     CGContextRotateCTM(context, image->rotation * M_PI / 180.);
     CGContextTranslateCTM(context, -cx, -cy);
   }
-  if (image->bounds.size.height > 2*image->corner_radius
-      && image->bounds.size.width > 2*image->corner_radius) {
+  {
     CGMutablePathRef path = CGPathCreateMutable();
     CGPathAddRoundedRect(path,
                          NULL,
                          image->bounds,
-                         image->corner_radius,
-                         image->corner_radius);
+                         corner_radius,
+                         corner_radius);
 
     CGContextAddPath(context, path);
     CGContextClip(context);
@@ -435,8 +450,7 @@ CGContextRestoreGState(context);
   if (rescaled_source)
     CGContextSetInterpolationQuality(context, kCGInterpolationNone);
 
-  if (image->bounds.size.height > 2*image->corner_radius
-      && image->bounds.size.width > 2*image->corner_radius) {
+  if (image->border_width > 0.f && image->border_color.a > 0.f) {
     CGContextSetLineWidth(context, 2*image->border_width);
     CGContextSetRGBStrokeColor(context,
                                image->border_color.r,
@@ -449,8 +463,8 @@ CGContextRestoreGState(context);
     CGPathAddRoundedRect(path,
                          NULL,
                          image->bounds,
-                         image->corner_radius,
-                         image->corner_radius);
+                         corner_radius,
+                         corner_radius);
 
     CGContextAddPath(context, path);
     CGContextDrawPath(context, kCGPathFillStroke);
@@ -473,6 +487,9 @@ void image_destroy(struct image* image) {
   if (image->path) free(image->path);
   if (image->symbol_name) free(image->symbol_name);
   image_clear_pointers(image);
+  image->enabled = false;
+  image->size = CGSizeZero;
+  image->bounds = CGRectZero;
 }
 
 static const char* image_symbol_mode_string(int mode) {
@@ -509,6 +526,29 @@ void image_serialize(struct image* image, char* indent, FILE* rsp) {
   fprintf(rsp, ",\n%s\"rotation\": %f", indent, image->rotation);
 }
 
+struct image_subdomain_context {
+  struct image* image;
+  bool result;
+};
+
+static bool image_subdomain_border_color(FILE* rsp, const char* property, char* message, void* context) {
+  struct image_subdomain_context* subdomain_context = context;
+  subdomain_context->result = color_parse_sub_domain(&subdomain_context->image->border_color,
+                                                     rsp,
+                                                     token_from_cstr(property),
+                                                     message);
+  return true;
+}
+
+static bool image_subdomain_shadow(FILE* rsp, const char* property, char* message, void* context) {
+  struct image_subdomain_context* subdomain_context = context;
+  subdomain_context->result = shadow_parse_sub_domain(&subdomain_context->image->shadow,
+                                                      rsp,
+                                                      token_from_cstr(property),
+                                                      message);
+  return true;
+}
+
 bool image_parse_sub_domain(struct image* image, FILE* rsp, struct token property, char* message) {
   bool needs_refresh = false;
   if (token_equals(property, PROPERTY_STRING)) {
@@ -526,10 +566,15 @@ bool image_parse_sub_domain(struct image* image, FILE* rsp, struct token propert
                   token_to_float(get_token(&message)));
   }
   else if (token_equals(property, PROPERTY_CORNER_RADIUS)) {
+    struct token token = get_token(&message);
+    int64_t corner_radius;
+    if (!token_to_int64(token, &corner_radius)) corner_radius = 0;
+    if (corner_radius < 0) corner_radius = 0;
+    if (corner_radius > (int64_t)UINT32_MAX) corner_radius = UINT32_MAX;
     ANIMATE(image_set_corner_radius,
             image,
             image->corner_radius,
-            token_to_uint32t(get_token(&message)));
+            (uint32_t)corner_radius);
   }
   else if (token_equals(property, PROPERTY_PADDING_LEFT)) {
     ANIMATE(image_set_padding_left,
@@ -593,29 +638,28 @@ bool image_parse_sub_domain(struct image* image, FILE* rsp, struct token propert
                   token_to_float(get_token(&message)));
   }
   else {
-    struct key_value_pair key_value_pair = get_key_value_pair(property.text,
-                                                              '.'           );
-    if (key_value_pair.key && key_value_pair.value) {
-      struct token subdom = {key_value_pair.key,strlen(key_value_pair.key)};
-      struct token entry = {key_value_pair.value,strlen(key_value_pair.value)};
-      if (token_equals(subdom, SUB_DOMAIN_BORDER_COLOR)) {
-        return color_parse_sub_domain(&image->border_color,
-                                      rsp,
-                                      entry,
-                                      message);
+    char* dot = memchr(property.text, '.', property.length);
+    if (dot && dot != property.text + property.length - 1) {
+      struct image_subdomain_context subdomain_context = { image, false };
+      const struct subdomain_entry subdomain_table[] = {
+        { SUB_DOMAIN_BORDER_COLOR, image_subdomain_border_color, &subdomain_context },
+        { SUB_DOMAIN_SHADOW,       image_subdomain_shadow,       &subdomain_context },
+      };
+      if (dispatch_subdomain(rsp,
+                             property.text,
+                             message,
+                             subdomain_table,
+                             array_count(subdomain_table))) {
+        return subdomain_context.result;
       }
-      else if (token_equals(subdom, SUB_DOMAIN_SHADOW)) {
-        return shadow_parse_sub_domain(&image->shadow,
-                                       rsp,
-                                       entry,
-                                       message             );
-      }
-      else {
-        respond(rsp, "[?] Image: Invalid subdomain: %s \n", property.text);
-      }
+      respond(rsp,
+              "[?] Image: Invalid subdomain: %.*s \n",
+              (int)(dot - property.text),
+              property.text);
     }
     else {
-        respond(rsp, "[?] Image: Unknown property: %s \n", property.text);
+      respond(rsp, "[?] Image: Unknown property: %.*s \n",
+              (int)property.length, property.text);
     }
   }
   return needs_refresh;
