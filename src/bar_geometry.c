@@ -33,28 +33,17 @@ struct bar_geometry bar_manager_resolve_geometry(struct bar_manager* bar_manager
                   || bar_manager->position == BAR_SIDE_RIGHT;
   int rotation = ((bar_manager->label_rotation % 360) + 360) % 360;
   bool rotated = vertical && (rotation == 90 || rotation == 270);
-  CGFloat thickness = bar_manager->background.bounds.size.height;
+  // Base parity (6284ee8 left_right): the frame width and the centring
+  // both used the background height itself. The bar paddings already
+  // start the stack along y (bar_layout_stack left_first); carving them
+  // again across the strip triple-uses the same fields and collapses
+  // the defaults (25 - 20 - 20) to a 1pt item window. Thickness is the
+  // full height and cross_inset stays 0, upright and rotated alike;
+  // rotation centres across the strip by itself.
+  CGFloat thickness = (vertical || !bar)
+                      ? bar_manager->background.bounds.size.height
+                      : bar->window.frame.size.height;
   CGFloat cross_inset = 0;
-  if (vertical) {
-    // HEAD (bar.c left_right, git show HEAD:src/bar.c:496-499) used the same
-    // height minus both paddings with a >= 0 clamp, so defaults (height 25,
-    // 20+20) already gave a zero-width strip and zero-width item windows.
-    // Keep that formula but cap the padding sum at height - 1 so the strip
-    // stays at least 1pt wide (height 0 stays 0). Cross inset still clamps
-    // at >= 0 only.
-    int64_t height = (int64_t)bar_manager->background.bounds.size.height;
-    int64_t padding = (int64_t)bar_manager->background.padding_left
-                      + bar_manager->background.padding_right;
-    int64_t max_padding = height > 0 ? height - 1 : 0;
-    if (padding > max_padding) padding = max_padding;
-    int64_t strip = height - padding;
-    thickness = strip > 0 ? (CGFloat)strip : 0;
-    cross_inset = bar_manager->background.padding_left > 0
-                  ? (CGFloat)bar_manager->background.padding_left
-                  : 0;
-  } else if (bar) {
-    thickness = bar->window.frame.size.height;
-  }
   return (struct bar_geometry) { vertical,
                                     rotated,
                                     thickness,

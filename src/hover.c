@@ -243,7 +243,7 @@ void bar_manager_handle_mouse_entered_window(struct bar_manager* bar_manager, ui
 
   if (bar_item && window) {
     uint32_t adid = bar_item_get_window_adid(bar_item, window);
-    if (adid > 0) popup_set_target_adid(&bar_item->popup, adid);
+    if (adid > 0) popup_set_adid(&bar_item->popup, adid);
   }
 
   if (bar_item && own_window) {

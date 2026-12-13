@@ -237,7 +237,14 @@ bool bar_manager_set_displays(struct bar_manager* bar_manager, uint32_t displays
   if (bar_manager->displays == displays) return false;
   bar_manager->displays = displays;
 
-  bar_manager_reset(bar_manager);
+  // Reconcile keeps bars (and their item windows) whose display and
+  // arrangement index are unchanged; only unmatched bars are destroyed and
+  // new targets created. It also resets bar association, which the old
+  // full reset did before recreating every bar. Kept bars need a resize:
+  // under the main pattern a kept bar can move to a new display.
+  bar_manager_reconcile_bars(bar_manager);
+  bar_manager_update_shown(bar_manager);
+  bar_manager->bar_needs_resize = true;
   return true;
 }
 
@@ -321,7 +328,9 @@ bool bar_manager_set_show_in_fullscreen(struct bar_manager* bar_manager, uint32_
 
 struct bar* bar_manager_find_bar_by_adid(struct bar_manager* bar_manager, uint32_t adid) {
   for (int i = 0; i < bar_manager->bar_count; i++) {
-    if (bar_manager->bars[i]->adid == adid) return bar_manager->bars[i];
+    // Slots can be NULL mid-reset; never dereference them.
+    if (bar_manager->bars[i] && bar_manager->bars[i]->adid == adid)
+      return bar_manager->bars[i];
   }
   return NULL;
 }
@@ -353,9 +362,18 @@ bool bar_manager_set_hidden(struct bar_manager *bar_manager, uint32_t adid, bool
   }
 
   if (hidden) {
+    // Scope the close to the targeted bar: a targeted hide must not
+    // close popups open on other displays. adid == 0 (no target) hides
+    // every bar, so every popup closes. Same for the tooltip window.
     for (int i = 0; i < bar_manager->bar_item_count; i++) {
-      popup_set_drawing(&bar_manager->bar_items[i]->popup, false);
+      struct popup* popup = &bar_manager->bar_items[i]->popup;
+      if (!popup->drawing) continue;
+      if (!target || popup_on_bar(popup, target->adid))
+        popup_set_drawing(popup, false);
     }
+    if (bar_manager->tooltip.window.id
+        && (!target || bar_manager_tooltip_bar(bar_manager) == target))
+      tooltip_hide(&bar_manager->tooltip);
   }
 
   bar_manager->bar_needs_update = true;
@@ -378,15 +396,77 @@ bool bar_manager_set_topmost(struct bar_manager *bar_manager, char level, uint32
       && previous_level == bar_manager->topmost_level)
     return false;
 
-  bar_manager_reset(bar_manager);
+  // The frame depends on the topmost match (menu bar / dock insets in
+  // bar_get_frame), so resize; the level itself is applied per bar without
+  // recreating any window. Association needs no reset: no item-to-bar
+  // assignment changes, and the resize redraw rebuilds it where it differs.
+  bar_manager->bar_needs_resize = true;
+  for (int i = 0; i < bar_manager->bar_count; i++)
+    bar_update_window_level(bar_manager->bars[i]);
   return true;
+}
+
+// Resolve the bar a visible tooltip belongs to from the adid stored
+// at show time (tooltip.c derives it from the host window while the
+// anchor still equals that window's origin). Identity must not be
+// re-derived from the anchor origin later: a relayout moves the host
+// window, and its origin can sit outside every bar frame either way
+// (shadow/y_offset overflow), so containment would miss it. Point
+// containment remains only as a fallback for adid == 0 (unresolved).
+struct bar* bar_manager_tooltip_bar(struct bar_manager* bar_manager) {
+  // Stored adid is authoritative: a dead bar resolves NULL here rather
+  // than falling through to point containment, which could name a
+  // different bar and misdirect space/hide actions. All callers
+  // already handle NULL. Point fallback only for unresolved adid 0.
+  if (bar_manager->tooltip.adid > 0)
+    return bar_manager_find_bar_by_adid(bar_manager,
+                                        bar_manager->tooltip.adid);
+  return bar_manager_get_bar_by_point(bar_manager,
+                                      bar_manager->tooltip.anchor.origin);
 }
 
 bool bar_manager_set_sticky(struct bar_manager *bar_manager, bool sticky) {
   if (sticky == bar_manager->sticky) return false;
 
   bar_manager->sticky = sticky;
-  bar_manager_reset(bar_manager);
+  // Move existing windows in place instead of destroying and recreating
+  // every bar and item window. Windows created later read the new setting
+  // in window_open, so only live windows need the move: each bar and its
+  // per-display item windows, plus each popup window on its target bar.
+  for (int i = 0; i < bar_manager->bar_count; i++) {
+    struct bar* bar = bar_manager->bars[i];
+    window_set_all_spaces(&bar->window, sticky, bar->dsid);
+    for (int j = 0; j < bar_manager->bar_item_count; j++) {
+      struct window* window = bar_item_peek_window(bar_manager->bar_items[j],
+                                                   bar->adid);
+      if (window) window_set_all_spaces(window, sticky, bar->dsid);
+    }
+  }
+  for (int j = 0; j < bar_manager->bar_item_count; j++) {
+    struct popup* popup = &bar_manager->bar_items[j]->popup;
+    struct bar* popup_bar = popup->adid
+                              ? bar_manager_find_bar_by_adid(bar_manager,
+                                                             popup->adid)
+                              : NULL;
+    window_set_all_spaces(&popup->window, sticky, popup_bar ? popup_bar->dsid : 0);
+  }
+  // A visible tooltip window was opened under the old setting; move it
+  // with the rest, resolving its display through the host window adid
+  // (bar_manager_tooltip_bar). With no bar resolved there is no dsid to
+  // move to, so hide it on sticky-off instead of leaving it on the
+  // pseudo-space.
+  if (bar_manager->tooltip.window.id) {
+    struct bar* tooltip_bar = bar_manager_tooltip_bar(bar_manager);
+    if (tooltip_bar) {
+      window_set_all_spaces(&bar_manager->tooltip.window, sticky, tooltip_bar->dsid);
+    } else if (!sticky) {
+      tooltip_hide(&bar_manager->tooltip);
+    } else {
+      window_set_all_spaces(&bar_manager->tooltip.window, sticky, 0);
+    }
+  }
+  bar_manager->needs_ordering = true;
+  bar_manager->bar_needs_update = true;
   return true;
 }
 
@@ -396,6 +476,14 @@ void bar_manager_freeze(struct bar_manager *bar_manager) {
 
 void bar_manager_unfreeze(struct bar_manager *bar_manager) {
   bar_manager->frozen = false;
+}
+
+// associated_bar stores 1 << (adid - 1) (bar_item_append_associated_bar,
+// bar_item.c) while the display/space masks use bar_mask_for_index ==
+// 1 << adid. Shifting the mask down here is the single conversion site;
+// every predicate below reads drawn-on through this helper.
+static bool bar_item_drawn_on_bar(struct bar_item* bar_item, uint32_t adid) {
+  return (bar_item->associated_bar & (bar_mask_for_index(adid) >> 1)) != 0;
 }
 
 bool bar_manager_bar_needs_redraw(struct bar_manager* bar_manager, struct bar* bar) {
@@ -422,11 +510,11 @@ bool bar_manager_bar_needs_redraw(struct bar_manager* bar_manager, struct bar* b
       (draws_item
        && (bar_item->associated_display > 0)
        && (bar_item->associated_display & bar_mask)
-       && !(((bar_item->associated_bar << 1) & bar_mask)))
+       && !bar_item_drawn_on_bar(bar_item, bar->adid))
       || (draws_item
           && bar_item->associated_to_active_display
           && bar_manager->active_adid == bar->adid
-          && !((bar_item->associated_bar << 1) & bar_mask));
+          && !bar_item_drawn_on_bar(bar_item, bar->adid));
 
     if (not_drawn_on_associated_display) return true;
 
@@ -434,10 +522,10 @@ bool bar_manager_bar_needs_redraw(struct bar_manager* bar_manager, struct bar* b
       (!bar_item->associated_to_active_display
        && (bar_item->associated_display > 0)
        && !(bar_item->associated_display & bar_mask)
-       && (((bar_item->associated_bar << 1) & bar_mask)))
+       && bar_item_drawn_on_bar(bar_item, bar->adid))
       || (bar_item->drawing
        && bar_item->associated_to_active_display
-       && (((bar_item->associated_bar << 1) & bar_mask))
+       && bar_item_drawn_on_bar(bar_item, bar->adid)
        && (bar->adid != bar_manager->active_adid));
 
     if (drawn_on_non_associated_display) return true;
@@ -447,8 +535,7 @@ bool bar_manager_bar_needs_redraw(struct bar_manager* bar_manager, struct bar* b
     bool drawn_on_non_associated_space = bar_item->associated_space > 0
                                          && !(bar_item->associated_space
                                               & bar_mask_for_index(bar->sid))
-                                         && ((bar_item->associated_bar << 1)
-                                             & bar_mask);
+                                         && bar_item_drawn_on_bar(bar_item, bar->adid);
 
     if (drawn_on_non_associated_space) return true;
 
@@ -456,8 +543,7 @@ bool bar_manager_bar_needs_redraw(struct bar_manager* bar_manager, struct bar* b
                                          && bar_item->associated_space > 0
                                          && (bar_item->associated_space
                                              & bar_mask_for_index(bar->sid))
-                                         && !((bar_item->associated_bar << 1)
-                                              & bar_mask);
+                                         && !bar_item_drawn_on_bar(bar_item, bar->adid);
 
     if (not_drawn_on_associated_space) return true;
 
@@ -634,12 +720,19 @@ void bar_manager_update(struct bar_manager* bar_manager, bool forced) {
 
 void bar_manager_reset(struct bar_manager* bar_manager) {
   bar_manager_reset_bar_association(bar_manager);
+  // Phase 1: auxiliary teardown for every bar while bars[] is still
+  // fully valid. Teardown resolves other bars through bars[] (tooltip
+  // adid, popup identity); interleaving it with destroy/NULL below
+  // would dereference NULL slots from later iterations.
+  for (int i = 0; i < bar_manager->bar_count; i++) {
+    bar_manager_teardown_dying_bar(bar_manager, bar_manager->bars[i]);
+  }
+  // Phase 2: remove item windows, destroy, NULL slots.
   for (int i = 0; i < bar_manager->bar_count; i++) {
     for (int j = 0; j < bar_manager->bar_item_count; j++) {
       struct bar_item* bar_item = bar_manager->bar_items[j];
       bar_item_remove_window(bar_item, bar_manager->bars[i]->adid);
     }
-
     bar_destroy(bar_manager->bars[i]);
     bar_manager->bars[i] = NULL;
   }

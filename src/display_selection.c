@@ -82,21 +82,30 @@ uint32_t display_selector_resolve(uint32_t selector, struct bar_manager* bar_man
 
 // Clears keyword bits (never "all", matching HEAD display_selector_without)
 // that name a display the resolved index mask also names, so an opposite
-// scoped write wins for that display however it was spelled.
-static void display_keywords_clear_overlapping(struct bar_manager* bar_manager, uint32_t* keywords, uint32_t resolved) {
+// scoped write wins for that display however it was spelled. A keyword can
+// name several bars (NOTCHED; MAIN is unique), and those bars hold no index
+// bits of their own, so clearing the keyword for one scoped display would
+// switch the siblings off too. Materialize the survivors' index bits into
+// the opposite bucket first; with no survivors the keyword simply clears.
+static void display_keywords_clear_overlapping(struct bar_manager* bar_manager, uint32_t* opposite_keywords, uint32_t* opposite_indices, uint32_t resolved) {
   if (!bar_manager || resolved == DISPLAY_SELECTOR_NONE) return;
   const uint32_t entries[] = { DISPLAY_SELECTOR_MAIN, DISPLAY_SELECTOR_NOTCHED };
   for (uint32_t i = 0; i < 2; i++) {
     uint32_t keyword = entries[i];
-    if (!(*keywords & keyword)) continue;
+    if (!(*opposite_keywords & keyword)) continue;
+    bool overlap = false;
+    uint32_t survivors = DISPLAY_SELECTOR_NONE;
     for (int j = 0; j < bar_manager->bar_count; j++) {
       struct bar* bar = bar_manager->bars[j];
       if (bar->adid < 1 || bar->adid > DISPLAY_SELECTOR_MAX_INDEX) continue;
-      if (!(resolved & (1u << (bar->adid - 1)))) continue;
-      if (display_selector_matches(keyword, bar)) {
-        *keywords &= ~keyword;
-        break;
-      }
+      if (!display_selector_matches(keyword, bar)) continue;
+      uint32_t bit = 1u << (bar->adid - 1);
+      if (resolved & bit) overlap = true;
+      else survivors |= bit;
+    }
+    if (overlap) {
+      *opposite_indices |= survivors;
+      *opposite_keywords &= ~keyword;
     }
   }
 }
@@ -147,6 +156,7 @@ void display_selection_apply(struct bar_manager* bar_manager, struct display_sel
     selection->disabled &= ~resolved;
     display_keywords_clear_overlapping(bar_manager,
                                        &selection->disabled_keywords,
+                                       &selection->disabled,
                                        resolved                       );
     display_phantom_keywords_clear(bar_manager,
                                      &selection->disabled_keywords,
@@ -157,6 +167,7 @@ void display_selection_apply(struct bar_manager* bar_manager, struct display_sel
     selection->enabled &= ~resolved;
     display_keywords_clear_overlapping(bar_manager,
                                        &selection->enabled_keywords,
+                                       &selection->enabled,
                                        resolved                      );
     display_phantom_keywords_clear(bar_manager,
                                      &selection->enabled_keywords,

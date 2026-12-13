@@ -154,9 +154,11 @@ static void group_calculate_bounds_impl(struct group* group, struct bar* bar, ui
     int group_origin_y = group->first_window->origin.y;
     int cross_origin_x = group->first_window->origin.x;
     uint32_t cross_width = group->first_window->frame.size.width;
-    if (popup_container) {
-      // Popup rows offset by padding_left and span by display width,
-      // so the bracket cross span is the union of the member frames.
+    // Cross span is the union of the member frames: popup rows offset by
+    // padding_left and span by display width, and rotated bar members
+    // differ in origin.x/width via y_offset, so the first-by-y member need
+    // not hold either cross edge.
+    {
       int cross_max_x = cross_origin_x + (int)cross_width;
       for (int i = 1; i < group->num_members; i++) {
         struct bar_item* member = group->members[i];
@@ -170,7 +172,8 @@ static void group_calculate_bounds_impl(struct group* group, struct bar* bar, ui
         if (member_right > cross_max_x) cross_max_x = member_right;
       }
       cross_width = max(cross_max_x - cross_origin_x, 0);
-    } else {
+    }
+    if (!popup_container) {
       group_origin_y -= group->first_item->background.padding_left;
     }
 

@@ -29,15 +29,31 @@ bool bar_draws_item(struct bar* bar, struct bar_item* bar_item) {
     if (bar_item->position == SLOT_POPUP
         && (!bar_item->parent
             || !bar_item->parent->popup.drawing
-            || (bar->adid
-                != popup_get_target_adid(&bar_item->parent->popup))))
+            || !popup_on_bar(&bar_item->parent->popup, bar->adid)))
       return false;
 
     return true;
 }
 
 static void bar_calculate_popup_anchor_for_bar_item(struct bar* bar, struct bar_item* bar_item, const struct bar_geometry* geometry) {
-  if (bar->adid != popup_get_target_adid(&bar_item->popup)) return;
+  // Single popup identity is popup->adid. Placed popups anchor only on
+  // their bar. Unplaced popups (script-opened via popup.drawing, which
+  // sets no target) adopt the bar being laid out when the host draws
+  // there — preferring the active bar when the host draws everywhere,
+  // and re-adopting when the placed bar is gone or no longer draws the
+  // host (stale hover/click placement).
+  if (bar_item->popup.adid > 0
+      && bar->adid != bar_item->popup.adid) {
+    struct bar* placed = bar_manager_find_bar_by_adid(&g_bar_manager,
+                                                      bar_item->popup.adid);
+    if (placed && bar_draws_item(placed, bar_item)) return;
+  }
+  if (bar->adid != bar_item->popup.adid
+      && bar->adid != g_bar_manager.active_adid) {
+    struct bar* active = bar_manager_find_bar_by_adid(&g_bar_manager,
+                                                      g_bar_manager.active_adid);
+    if (active && active != bar && bar_draws_item(active, bar_item)) return;
+  }
   struct window* window = bar_item_get_window(bar_item, bar->adid);
 
   // Geometry resolved by the caller (bar_calculate_bounds) and threaded
@@ -150,6 +166,11 @@ static double bar_item_rotation_origin_x(struct bar_item* bar_item) {
 // T = (origin_x + length/2, height/2) and C the window centre.
 // At 90 R(-90) maps (dx, dy) to (dy, -dx); at 270 R(-270) maps it to
 // (-dy, dx). origin_x is the draw path's (shadow_y - shadow_x)/2.
+// Point coordinates are window coordinates (y down from the window
+// origin, event.c), but the draw transform runs in bitmap coordinates
+// (y up), so dy is negated before the inverse rotation; dx points right
+// in both systems and is unchanged. Thus a window-down point at 90 maps
+// to local -x (the label reads bottom-to-top) and at 270 to local +x.
 CGPoint bar_rotation_local_point(struct bar_item* bar_item, struct window* window, const struct bar_geometry* geometry, CGPoint point_in_window) {
   if (!geometry->rotated
       || bar_item->position == SLOT_POPUP
@@ -163,7 +184,7 @@ CGPoint bar_rotation_local_point(struct bar_item* bar_item, struct window* windo
   double tx = origin_x + length / 2.;
   double ty = height / 2.;
   double dx = point_in_window.x - window->frame.size.width / 2.;
-  double dy = point_in_window.y - window->frame.size.height / 2.;
+  double dy = -(point_in_window.y - window->frame.size.height / 2.);
 
   if (geometry->rotation == 270)
     return (CGPoint) { tx - dy, ty + dx };
@@ -209,7 +230,7 @@ void bar_draw(struct bar* bar, bool forced) {
     bar_item_append_associated_bar(bar_item, bar->adid);
 
     if (bar_item->popup.drawing
-        && bar->adid == popup_get_target_adid(&bar_item->popup))
+        && popup_on_bar(&bar_item->popup, bar->adid))
       popup_draw(&bar_item->popup);
 
     if (g_bar_manager.bar_needs_update) {
@@ -574,6 +595,14 @@ void bar_change_space(struct bar* bar, uint64_t dsid) {
   }
 
   window_send_to_space(&bar->window, dsid);
+
+  // The tooltip window is not an item window, so the loop above misses
+  // it; move it here, the single dsid-change entry point, when it
+  // belongs to this bar. Callers gate on !sticky (sticky windows live
+  // on the pseudo-space and must not be moved to a managed space).
+  if (g_bar_manager.tooltip.window.id
+      && bar_manager_tooltip_bar(&g_bar_manager) == bar)
+    window_send_to_space(&g_bar_manager.tooltip.window, dsid);
 }
 
 struct bar *bar_create(uint32_t did, uint32_t adid) {

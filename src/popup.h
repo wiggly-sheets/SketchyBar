@@ -20,7 +20,6 @@ struct popup {
   char align;
 
   uint32_t adid;
-  uint32_t target_adid;
   uint32_t cell_size;
   uint32_t cell_width;
   uint32_t cell_padding;
@@ -41,8 +40,12 @@ struct popup {
 
 void popup_init(struct popup* popup, struct bar_item* host);
 void popup_set_anchor(struct popup* popup, CGPoint anchor, uint32_t adid);
-void popup_set_target_adid(struct popup* popup, uint32_t adid);
-uint32_t popup_get_target_adid(struct popup* popup);
+void popup_set_adid(struct popup* popup, uint32_t adid);
+// The one popup display identity: adid, set by hover/click placement,
+// by the anchor pass, and cleared on close. 0 means unplaced.
+static inline bool popup_on_bar(struct popup* popup, uint32_t adid) {
+  return adid > 0 && popup->adid == adid;
+}
 void popup_add_item(struct popup* popup, struct bar_item* item);
 bool popup_set_drawing(struct popup* popup, bool drawing);
 void popup_remove_item(struct popup* popup, struct bar_item* bar_item);

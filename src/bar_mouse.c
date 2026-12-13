@@ -4,19 +4,26 @@
 // Hit-testing and the global mouse state live here; bar_manager.c keeps
 // lifetime and dispatch.
 struct bar_item* bar_manager_get_item_by_point(struct bar_manager* bar_manager, CGPoint point, struct window** window_out) {
-  for (int i = 0; i < bar_manager->bar_item_count; i++) {
-    struct bar_item* bar_item = bar_manager->bar_items[i];
-    if (!bar_item->drawing) continue;
+  // A bracket frame spans its members, so a bracket listed before a member
+  // would capture the member's click. Non-group items win first; groups
+  // are only hit where no member contains the point.
+  for (int pass = 0; pass < 2; pass++) {
+    for (int i = 0; i < bar_manager->bar_item_count; i++) {
+      struct bar_item* bar_item = bar_manager->bar_items[i];
+      if (!bar_item->drawing) continue;
+      if (pass == 0 && bar_item->type == BAR_COMPONENT_GROUP) continue;
+      if (pass == 1 && bar_item->type != BAR_COMPONENT_GROUP) continue;
 
-    for (int adid = 1; adid <= bar_item->num_windows; adid++) {
-      struct window* window = bar_item_peek_window(bar_item, adid);
-      if (!window) continue;
+      for (int adid = 1; adid <= bar_item->num_windows; adid++) {
+        struct window* window = bar_item_peek_window(bar_item, adid);
+        if (!window) continue;
 
-      CGRect frame = window->frame;
-      frame.origin = window->origin;
-      if (cgrect_contains_point(&frame, &point)) {
-        if (window_out) *window_out = window;
-        return bar_item;
+        CGRect frame = window->frame;
+        frame.origin = window->origin;
+        if (cgrect_contains_point(&frame, &point)) {
+          if (window_out) *window_out = window;
+          return bar_item;
+        }
       }
     }
   }
@@ -43,7 +50,7 @@ struct bar_item* bar_manager_get_item_by_wid(struct bar_manager* bar_manager, ui
 
 struct bar* bar_manager_get_bar_by_wid(struct bar_manager* bar_manager, uint32_t wid) {
   for (int i = 0; i < bar_manager->bar_count; i++) {
-    if (bar_manager->bars[i]->window.id == wid) {
+    if (bar_manager->bars[i] && bar_manager->bars[i]->window.id == wid) {
       return bar_manager->bars[i];
     }
   }
@@ -52,7 +59,7 @@ struct bar* bar_manager_get_bar_by_wid(struct bar_manager* bar_manager, uint32_t
 
 bool bar_manager_mouse_over_any_bar(struct bar_manager* bar_manager) {
   for (int i = 0; i < bar_manager->bar_count; i++) {
-    if (bar_manager->bars[i]->mouse_over) return true;
+    if (bar_manager->bars[i] && bar_manager->bars[i]->mouse_over) return true;
   }
   return false;
 }
@@ -93,6 +100,7 @@ struct popup* bar_manager_get_popup_by_point(struct bar_manager* bar_manager, CG
 
 struct bar* bar_manager_get_bar_by_point(struct bar_manager* bar_manager, CGPoint point) {
   for (int i = 0; i < bar_manager->bar_count; i++) {
+    if (!bar_manager->bars[i]) continue;
     struct window* window = &bar_manager->bars[i]->window;
 
     CGRect frame = window->frame;
@@ -122,7 +130,7 @@ void bar_manager_handle_mouse_entered_global(struct bar_manager* bar_manager) {
 
 void bar_manager_clear_mouse_over(struct bar_manager* bar_manager) {
   for (int i = 0; i < bar_manager->bar_count; i++) {
-    bar_manager->bars[i]->mouse_over = false;
+    if (bar_manager->bars[i]) bar_manager->bars[i]->mouse_over = false;
   }
   for (int i = 0; i < bar_manager->bar_item_count; i++) {
     bar_manager->bar_items[i]->popup.mouse_over = false;

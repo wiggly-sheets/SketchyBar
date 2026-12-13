@@ -48,6 +48,42 @@ static void window_clear_background(struct window* window) {
   }
 }
 
+// The pseudo-space shown on every space, created lazily by the first
+// sticky window (window_open used to inline this).
+static void window_ensure_all_spaces_space(void) {
+  if (g_space) return;
+  g_space = SLSSpaceCreate(g_connection, 1, 0);
+  SLSSpaceSetAbsoluteLevel(g_connection, g_space, 0);
+
+  CFArrayRef space_list = cfarray_of_cfnumbers(&g_space,
+                                               sizeof(uint32_t),
+                                               1,
+                                               kCFNumberSInt32Type);
+  SLSShowSpaces(g_connection, space_list);
+  CFRelease(space_list);
+}
+
+// Sticky on: add the window to the pseudo-space, removing it from the
+// managed spaces. Sticky off: move it to the managed space dsid, which
+// also takes nirvana-parked windows along (window_send_to_space).
+void window_set_all_spaces(struct window* window, bool sticky, uint64_t dsid) {
+  if (!window || !window->id) return;
+  if (sticky) {
+    window_ensure_all_spaces_space();
+    CFArrayRef window_list = cfarray_of_cfnumbers(&window->id,
+                                                  sizeof(uint32_t),
+                                                  1,
+                                                  kCFNumberSInt32Type);
+    SLSSpaceAddWindowsAndRemoveFromSpaces(g_connection,
+                                          g_space,
+                                          window_list,
+                                          0x7          );
+    CFRelease(window_list);
+  } else if (dsid) {
+    window_send_to_space(window, dsid);
+  }
+}
+
 void window_open(struct window* window, CGRect frame) {
   uint64_t set_tags = kCGSExposeFadeTagBit | kCGSPreventsActivationTagBit;
   uint64_t clear_tags = 0;
@@ -99,31 +135,7 @@ void window_open(struct window* window, CGRect frame) {
   window->needs_resize = false;
 
 
-  if (g_bar_manager.sticky) {
-    if (!g_space) {
-      g_space = SLSSpaceCreate(g_connection, 1, 0);
-      SLSSpaceSetAbsoluteLevel(g_connection, g_space, 0);
-
-      CFArrayRef space_list = cfarray_of_cfnumbers(&g_space,
-                                                   sizeof(uint32_t),
-                                                   1,
-                                                   kCFNumberSInt32Type);
-      SLSShowSpaces(g_connection, space_list);
-      CFRelease(space_list);
-    }
-
-    CFArrayRef window_list = cfarray_of_cfnumbers(&window->id,
-                                                  sizeof(uint32_t),
-                                                  1,
-                                                  kCFNumberSInt32Type);
-
-    SLSSpaceAddWindowsAndRemoveFromSpaces(g_connection,
-                                          g_space,
-                                          window_list,
-                                          0x7          );
-
-    CFRelease(window_list);
-  }
+  if (g_bar_manager.sticky) window_set_all_spaces(window, true, 0);
 }
 
 void window_clear(struct window* window) {
@@ -349,6 +361,10 @@ void windows_set_order_chain(struct window* root,
                                       parent->id,
                                       window->id,
                                       W_ABOVE     );
+    // Keep parent/order_mode in step with the chain link: the pre-13
+    // resize path reorders a window relative to its parent.
+    window->parent = parent;
+    window->order_mode = W_ABOVE;
     parent = window;
   }
 }
@@ -356,8 +372,6 @@ void windows_set_order_chain(struct window* root,
 
 
 void windows_order_items(struct window* root, struct bar_item** items, int count, uint32_t adid, int level, bool skip_popup_members) {
-  struct window* previous_window = NULL;
-  struct window* first_window = NULL;
   // Heap, not stack VLAs: count follows the user-created item count.
   struct window** chain = malloc(sizeof(struct window*) * (count + 1));
   struct window** ordered = malloc(sizeof(struct window*) * (count + 1));
@@ -382,20 +396,14 @@ void windows_order_items(struct window* root, struct bar_item** items, int count
       continue;
     }
 
-    if (!first_window) first_window = window;
     ordered[item_count++] = window;
-    window_order(window, previous_window ? previous_window : root, W_ABOVE);
-    previous_window = window;
   }
 
-  // Brackets sit between the root and the items, below the first non-group
-  // window (or the root when there is none), never below themselves.
-  for (int i = 0; i < group_count; i++) {
-    if (first_window)
-      window_order(chain[i], first_window, W_BELOW);
-    else
-      window_order(chain[i], root, W_ABOVE);
-  }
+  // No per-window pre-order here: windows_set_order_chain relinks every
+  // window with an id into the chain (resetting parent/order_mode), so
+  // earlier window_order calls were overwritten within the same pass.
+  // Chain order is brackets first, then items, so brackets sit between
+  // the root and the first item. Id-less windows skip the chain anyway.
 
   memcpy(chain + group_count, ordered, sizeof(struct window*) * item_count);
   windows_set_order_chain(root, chain, group_count + item_count);

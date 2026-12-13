@@ -144,6 +144,7 @@ struct bar_item* bar_manager_get_item_by_wid(struct bar_manager* bar_manager, ui
 struct popup* bar_manager_get_popup_by_wid(struct bar_manager* bar_manager, uint32_t wid);
 struct bar* bar_manager_get_bar_by_wid(struct bar_manager* bar_manager, uint32_t wid);
 struct bar* bar_manager_find_bar_by_adid(struct bar_manager* bar_manager, uint32_t adid);
+struct bar* bar_manager_tooltip_bar(struct bar_manager* bar_manager);
 int bar_manager_get_item_index_for_name(struct bar_manager* bar_manager, char* name);
 bool bar_manager_mouse_over_any_popup(struct bar_manager* bar_manager);
 bool bar_manager_mouse_over_any_bar(struct bar_manager* bar_manager);

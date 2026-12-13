@@ -15,7 +15,6 @@ void popup_init(struct popup* popup, struct bar_item* host) {
   popup->y_offset = 0;
   popup->chin = 0;
   popup->adid = 0;
-  popup->target_adid = 0;
   popup->align = SLOT_LEFT;
   popup->blur_radius = 0;
   popup->topmost = true;
@@ -511,10 +510,10 @@ void popup_set_anchor(struct popup* popup, CGPoint anchor, uint32_t adid) {
   popup->adid = adid;
 }
 
-void popup_set_target_adid(struct popup* popup, uint32_t adid) {
-  if (popup->target_adid == adid) return;
+void popup_set_adid(struct popup* popup, uint32_t adid) {
+  if (popup->adid == adid) return;
 
-  popup->target_adid = adid;
+  popup->adid = adid;
   if (!popup->drawing) return;
 
   popup->needs_ordering = true;
@@ -525,29 +524,10 @@ void popup_set_target_adid(struct popup* popup, uint32_t adid) {
   }
 }
 
-uint32_t popup_get_target_adid(struct popup* popup) {
-  // Iterative with a depth bound: a cyclic host chain must not recurse away
-  // the stack. Same result as the old recursion for chains under the bound.
-  struct popup* current = popup;
-  for (int depth = 0; current && depth < 64; depth++) {
-    // target_adid is set on hover/click and survives display changes that
-    // destroy its bar; a dead target would never be redrawn or closed again.
-    if (current->target_adid > 0
-        && bar_manager_find_bar_by_adid(&g_bar_manager, current->target_adid)) {
-      return current->target_adid;
-    }
-    if (!current->host || !current->host->parent) break;
-    current = &current->host->parent->popup;
-  }
-
-  return g_bar_manager.active_adid;
-}
-
 void popup_clear_pointers(struct popup* popup) {
   popup->items = NULL;
   popup->num_items = 0;
   popup->host = NULL;
-  popup->target_adid = 0;
   // Nulls clips/image pointers only (no free): required before inherit
   // copies a fresh background over this popup (R5 dependency).
   background_clear_pointers(&popup->background);
@@ -559,7 +539,6 @@ bool popup_set_drawing(struct popup* popup, bool drawing) {
   if (!drawing) {
     popup_close_window(popup);
     popup->adid = 0;
-    popup->target_adid = 0;
   }
   popup->drawing = drawing;
   return true;
@@ -601,7 +580,10 @@ void popup_change_space(struct popup* popup, uint64_t dsid, uint32_t adid) {
     bar_item_change_space(bar_item, dsid, adid);
   }
 
-  if (popup->drawing) {
+  // The popup window lives on popup->adid's display space only. A space
+  // change on another display (bar_change_space loops every item) must
+  // not drag it there; member windows above still track the param adid.
+  if (popup->drawing && popup->adid == adid) {
     window_send_to_space(&popup->window, dsid);
   }
 }

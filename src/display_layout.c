@@ -58,10 +58,34 @@ uint32_t bar_manager_target_displays(struct bar_manager* bar_manager, struct dis
 // display id and its arrangement index still match; every other bar is
 // destroyed (with its item windows) before any new bar is created, so a new
 // bar never inherits stale item windows at a reused arrangement index.
+// Auxiliary teardown for a bar about to be destroyed: close drawing
+// popups anchored on its adid and hide its tooltip. Popup container
+// windows and the tooltip window are not per-adid item windows, so the
+// item-window removal loops at the call sites miss them and a new bar
+// at the same adid would reuse stale window ids on the dead display's
+// space (popup_draw only creates a window when !window.id). Shared by
+// the reconcile destroy path and the full reset path, which destroy
+// bars the same way. Item windows themselves are removed by callers.
+void bar_manager_teardown_dying_bar(struct bar_manager* bar_manager, struct bar* bar) {
+  if (!bar) return;
+  for (int j = 0; j < bar_manager->bar_item_count; j++) {
+    struct popup* popup = &bar_manager->bar_items[j]->popup;
+    if (popup->drawing && popup_on_bar(popup, bar->adid))
+      popup_set_drawing(popup, false);
+  }
+  if (bar_manager->tooltip.window.id
+      && bar_manager_tooltip_bar(bar_manager) == bar)
+    tooltip_hide(&bar_manager->tooltip);
+}
+
 void bar_manager_reconcile_bars(struct bar_manager* bar_manager) {
   struct display_target targets[32];
   uint32_t target_count = bar_manager_target_displays(bar_manager, targets);
   struct bar* kept[32] = { NULL };
+  struct bar** dying = bar_manager->bar_count
+                       ? malloc(sizeof(struct bar*) * bar_manager->bar_count)
+                       : NULL;
+  uint32_t dying_count = 0;
 
   bool main_pattern = bar_manager->displays == DISPLAY_MAIN_PATTERN;
   bar_manager_reset_bar_association(bar_manager);
@@ -74,21 +98,39 @@ void bar_manager_reconcile_bars(struct bar_manager* bar_manager) {
       // display changes, so its windows can stay. Rebuilding them blocks the
       // main thread on WindowServer while the bar draws nothing.
       if (targets[j].did != bar->did && !main_pattern) continue;
+      uint32_t old_did = bar->did;
       bar->did = targets[j].did;
       // A kept bar can move displays; dsid must follow did, not only the
       // space-change path below.
       bar->dsid = display_space_id(bar->did);
+      // Under the main pattern a did change strands non-sticky windows on
+      // the old display's space, and pre-updating dsid here means the
+      // space-change handler below never sees a dsid change to move them.
+      // Move bar, item and popup windows (via bar_item_change_space) now.
+      if (targets[j].did != old_did && !bar_manager->sticky)
+        bar_change_space(bar, bar->dsid);
       kept[j] = bar;
       matched = true;
       break;
     }
     if (matched) continue;
 
-    for (int j = 0; j < bar_manager->bar_item_count; j++) {
-      bar_item_remove_window(bar_manager->bar_items[j], bar->adid);
-    }
-    bar_destroy(bar);
+    // Defer destruction: teardown below resolves bars through bars[],
+    // which must stay fully valid (no freed slots) across all dying
+    // bars. Collected here, torn down in phase 1, destroyed in phase 2.
+    dying[dying_count++] = bar;
   }
+
+  for (uint32_t i = 0; i < dying_count; i++) {
+    bar_manager_teardown_dying_bar(bar_manager, dying[i]);
+  }
+  for (uint32_t i = 0; i < dying_count; i++) {
+    for (int j = 0; j < bar_manager->bar_item_count; j++) {
+      bar_item_remove_window(bar_manager->bar_items[j], dying[i]->adid);
+    }
+    bar_destroy(dying[i]);
+  }
+  free(dying);
 
   bar_manager->bar_count = target_count;
   bar_manager->bars = (struct bar **) realloc(

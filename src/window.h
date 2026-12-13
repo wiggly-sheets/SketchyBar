@@ -37,6 +37,7 @@ void window_move(struct window* window, CGPoint point);
 void window_set_frame(struct window* window, CGRect frame);
 bool window_apply_frame(struct window* window, bool forced);
 void window_send_to_space(struct window* window, uint64_t dsid);
+void window_set_all_spaces(struct window* window, bool sticky, uint64_t dsid);
 
 void window_set_blur_radius(struct window* window, uint32_t blur_radius);
 void window_disable_shadow(struct window* window);

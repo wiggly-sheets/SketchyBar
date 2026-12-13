@@ -80,8 +80,9 @@ int main(void) {
          "a positive rotation turns right into up");
 
   /* Output geometry through bar_calculate_bounds (finding 2). Vertical
-     rotated solver: cross_inset is background padding_left and is the window
-     x (no shadow across the strip), the shadow sits on the stack axis
+     rotated solver: thickness is the full background height and
+     cross_inset is 0 (base parity; the bar paddings only start the
+     stack), the shadow sits on the stack axis
      (origin.y shifted up by shadow.x, height grown by both extents), and
      items stack along y by extent plus the previous item's padding_right.
      HEAD left_right
@@ -113,8 +114,8 @@ int main(void) {
 
   struct bar_geometry geo = bar_manager_resolve_geometry(&g_bar_manager, &bar);
   expect(geo.vertical && geo.rotated, "side geometry is vertical and rotated");
-  expect(geo.thickness == 34 && geo.cross_inset == 7,
-         "side geometry thickness and cross inset");
+  expect(geo.thickness == 44 && geo.cross_inset == 0,
+         "side geometry thickness is full height, cross inset zero");
 
   CGPoint shadow_a = bar_item_calculate_shadow_offsets(geo_a);
   expect(near(shadow_a.x, 4) && near(shadow_a.y, 0), "geo a shadow offsets");
@@ -137,9 +138,9 @@ int main(void) {
                       + geo_a->background.padding_left;
   expect(near(win_a->origin.y + shadow_a.x, content_a),
          "vertical first item content starts at bar padding plus own padding_left");
-  expect(near(win_a->origin.x, 100 + 7),
-        "vertical first item x is the cross inset");
-  expect(near(win_a->frame.size.width, 34),
+  expect(near(win_a->origin.x, 100),
+        "vertical first item x is the bar origin");
+  expect(near(win_a->frame.size.width, 44),
         "vertical rotated width is the bare strip thickness");
   expect(near(win_a->frame.size.height, len_a + shadow_a.x + shadow_a.y),
         "vertical rotated height holds length plus both shadow extents");
@@ -148,7 +149,7 @@ int main(void) {
          "vertical rotated frame keeps the trailing shadow inside");
   expect(near(win_b->origin.y, win_a->origin.y + shadow_a.x + len_a + 5),
         "vertical stack advances by extent plus padding_right");
-  expect(near(win_b->origin.x, 100 + 7), "vertical second item x has no shadow term");
+  expect(near(win_b->origin.x, 100), "vertical second item x has no shadow term");
   expect(near(win_c->origin.y,
               win_b->origin.y + len_b + geo_b->background.padding_right
               + geo_c->background.padding_left),
@@ -619,23 +620,34 @@ int main(void) {
   expect(near(vgrp0->background.bounds.size.width, 0),
          "vertical bracket bg width zero when configured height zero (call 2)");
 
-  /* Side thickness cap (src/bar_manager.c bar_manager_resolve_geometry
-     vertical branch): padding sum capped at height - 1, so a 25pt bar
-     background with default 20/20 padding keeps a 1pt strip instead of
-     the HEAD zero (25 - 40 clamped). Cross inset still clamps at >= 0. */
+  /* Default side bar (bar_manager_resolve_geometry vertical branch):
+     base parity uses the full background height across the strip, so
+     default 20/20 padding on a 25pt bar keeps a 25pt item window instead
+     of collapsing to 1pt. The paddings only start the stack along y. */
   g_bar_manager.background.bounds.size.height = 25;
   g_bar_manager.background.padding_left = 20;
   g_bar_manager.background.padding_right = 20;
 
   struct bar_geometry thin = bar_manager_resolve_geometry(&g_bar_manager, &bar);
-  expect(thin.vertical && thin.thickness == 1 && thin.thickness > 0,
-         "side thickness stays at least 1pt with 20/20 padding on 25pt bar");
-  expect(thin.cross_inset == 20,
-         "side cross inset keeps padding_left when padding is capped");
+  expect(thin.vertical && thin.thickness == 25,
+         "side thickness is full height with 20/20 padding on 25pt bar");
+  expect(thin.cross_inset == 0,
+         "side cross inset is zero with 20/20 padding");
 
   bar_calculate_bounds(&bar);
-  expect(near(vy1->windows[0]->frame.size.width, 1),
-         "side item cross width is the capped strip thickness");
+  expect(near(vy1->windows[0]->frame.size.width, 25),
+         "side item cross width is the full strip thickness");
+
+  /* Rotated defaults take the same full height: no cross carve either. */
+  g_bar_manager.label_rotation = 90;
+  struct bar_geometry thin_rotated = bar_manager_resolve_geometry(&g_bar_manager, &bar);
+  expect(thin_rotated.rotated && thin_rotated.thickness == 25
+         && thin_rotated.cross_inset == 0,
+         "rotated side thickness is full height with default padding");
+  bar_calculate_bounds(&bar);
+  expect(near(vy1->windows[0]->frame.size.width, 25),
+         "rotated side item cross width is the full strip thickness");
+  g_bar_manager.label_rotation = 0;
 
 
   /* Group brackets on a rotated side bar: the group solver already produces
@@ -713,8 +725,8 @@ int main(void) {
                                                (CGPoint) { centre.x, centre.y + 10 });
   CGPoint at90_right = bar_rotation_local_point(geo_a, win_a, &geo90,
                                                 (CGPoint) { centre.x + 10, centre.y });
-  expect(near(at90_down.x, tx + 10) && near(at90_down.y, ty),
-         "at 90 a window-down point maps to local +x");
+  expect(near(at90_down.x, tx - 10) && near(at90_down.y, ty),
+         "at 90 a window-down point maps to local -x (label reads bottom-to-top)");
   expect(near(at90_right.x, tx) && near(at90_right.y, ty - 10),
          "at 90 a window-right point maps to local -y");
 
@@ -724,8 +736,8 @@ int main(void) {
                                                 (CGPoint) { centre.x, centre.y + 10 });
   CGPoint at270_right = bar_rotation_local_point(geo_a, win_a, &geo270,
                                                  (CGPoint) { centre.x + 10, centre.y });
-  expect(near(at270_down.x, tx - 10) && near(at270_down.y, ty),
-         "at 270 a window-down point maps to local -x");
+  expect(near(at270_down.x, tx + 10) && near(at270_down.y, ty),
+         "at 270 a window-down point maps to local +x (label reads top-to-bottom)");
   expect(near(at270_right.x, tx) && near(at270_right.y, ty + 10),
          "at 270 a window-right point maps to local +y");
 
@@ -807,7 +819,6 @@ int main(void) {
 
     popup_host->popup.horizontal = false;
     popup_host->popup.drawing = true;
-    popup_host->popup.target_adid = 1;
     popup_host->popup.adid = 1;
     popup_host->popup.anchor = (CGPoint){500, 600};
 

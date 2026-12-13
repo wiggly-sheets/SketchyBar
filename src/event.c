@@ -130,7 +130,10 @@ static void event_mouse_up(void* context) {
   struct bar* bar = bar_manager_get_bar_by_wid(&g_bar_manager, wid);
   struct popup* popup = bar_manager_get_popup_by_wid(&g_bar_manager, wid);
 
-  if (background_click && !popup) {
+  if (background_click && popup) {
+    popup->needs_ordering = true;
+    popup_draw(popup);
+  } else if (background_click) {
     struct bar* clicked = bar ? bar
                               : bar_manager_get_bar_by_point(&g_bar_manager, point);
     if (clicked) bar_order_item_windows(clicked);
@@ -143,7 +146,7 @@ static void event_mouse_up(void* context) {
     point_in_window_coords = event_point_in_window_coords(bar_item, window, point);
 
     uint32_t adid = bar_item_get_window_adid(bar_item, window);
-    if (adid > 0) popup_set_target_adid(&bar_item->popup, adid);
+    if (adid > 0) popup_set_adid(&bar_item->popup, adid);
   }
 
   bar_item_on_click(bar_item,
