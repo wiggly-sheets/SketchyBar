@@ -2,144 +2,12 @@
 #include "text_markup.h"
 #include "bar_manager.h"
 
-static CFDictionaryRef text_line_attributes(struct font* font) {
-  if (!font->ct_font) return NULL;
-
-  const void *keys[] = { kCTFontAttributeName,
-                         kCTForegroundColorFromContextAttributeName };
-  const void *values[] = { font->ct_font, kCFBooleanTrue };
-  return CFDictionaryCreate(NULL,
-                            keys,
-                            values,
-                            array_count(keys),
-                            &kCFTypeDictionaryKeyCallBacks,
-                            &kCFTypeDictionaryValueCallBacks);
-}
-
-static CFAttributedStringRef text_line_attributed_string(struct font* font, char* string) {
-  CFStringRef cf_string = CFStringCreateWithCString(NULL, string, kCFStringEncodingUTF8);
-  if (!cf_string)
-    cf_string = CFStringCreateWithCString(NULL,
-                                          "Warning: Malformed UTF-8 string",
-                                          kCFStringEncodingUTF8             );
-  if (!cf_string) return NULL;
-
-  CFDictionaryRef attributes = text_line_attributes(font);
-  if (!attributes) {
-    CFRelease(cf_string);
-    return NULL;
-  }
-  CFAttributedStringRef attr_string = CFAttributedStringCreate(NULL, cf_string, attributes);
-
-  CFRelease(cf_string);
-  CFRelease(attributes);
-  return attr_string;
-}
-
-static bool text_install_line(struct text_line* line, CFAttributedStringRef attr_string) {
-  if (!attr_string) return false;
-  if (line->line) CFRelease(line->line);
-  line->line = NULL;
-  if (line->attributed_string) CFRelease(line->attributed_string);
-  line->attributed_string = attr_string;
-  line->line = CTLineCreateWithAttributedString(attr_string);
-  if (!line->line) {
-    CFRelease(line->attributed_string);
-    line->attributed_string = NULL;
-    return false;
-  }
-  return true;
-}
-
-bool text_line_prepare(struct text_line* line, struct font* font, const char* string) {
-  (void)font_ensure_current(font);
-
-  if (line->line) CFRelease(line->line);
-  line->line = NULL;
-  if (line->attributed_string) CFRelease(line->attributed_string);
-  line->attributed_string = NULL;
-  line->ascent = 0;
-  line->descent = 0;
-
-  CFAttributedStringRef attr_string =
-    text_line_attributed_string(font, (char*)string);
-  if (!attr_string) return false;
-
-  // Keep the rendered string with the line; measurement counts leading
-  // spaces from it rather than from the source text.
-  return text_install_line(line, attr_string);
-}
-
-static uint32_t text_saturating_uint32(CGFloat value) {
-  if (!(value > 0)) return 0;
-  if (value >= (CGFloat)UINT32_MAX) return UINT32_MAX;
-  return (uint32_t)value;
-}
-
-static int32_t text_saturating_int32(CGFloat value) {
-  if (value != value) return 0;
-  if (value <= (CGFloat)INT32_MIN) return INT32_MIN;
-  if (value >= (CGFloat)INT32_MAX) return INT32_MAX;
-  return (int32_t)value;
-}
-
-static CFIndex text_line_leading_spaces(struct text_line* line) {
-  if (!line || !line->attributed_string) return 0;
-  CFStringRef string = CFAttributedStringGetString(line->attributed_string);
-  CFIndex length = CFStringGetLength(string);
-  CFIndex leading = 0;
-  while (leading < length && CFStringGetCharacterAtIndex(string, leading) == ' ')
-    leading++;
-  return leading;
-}
-
-void text_line_measure(struct text_line* line,
-                       struct font* font,
-                       CGRect* bounds,
-                       float* width,
-                       float* advance,
-                       bool count_leading_spaces) {
-  double typographical_width = CTLineGetTypographicBounds(line->line,
-                                                          &line->ascent,
-                                                          &line->descent,
-                                                          NULL                );
-  *advance = typographical_width;
-
-  *bounds = CTLineGetBoundsWithOptions(line->line,
-                                       kCTLineBoundsUseGlyphPathBounds);
-
-  bounds->size.width = text_saturating_uint32(bounds->size.width + 1.5);
-  bounds->size.height = text_saturating_uint32(bounds->size.height + 1.5);
-  bounds->origin.x = text_saturating_int32(bounds->origin.x + 0.5);
-  bounds->origin.y = text_saturating_int32(bounds->origin.y + 0.5);
-
-  *width = font->typographical_width
-           ? (float)text_saturating_uint32(typographical_width + 0.5)
-           : bounds->size.width;
-
-  // Glyph path bounds ignore leading whitespace, but CTLineDraw still
-  // advances past it, so count it to keep the label from being clipped.
-  // Typographic advance already includes it. Count from the rendered line
-  // itself, not the source string: a malformed-UTF-8 source is drawn as the
-  // warning string, whose leading spaces are none.
-  if (count_leading_spaces && !font->typographical_width && *width > 0) {
-    CFIndex leading = text_line_leading_spaces(line);
-    CFIndex line_length = line->line ? CTLineGetStringRange(line->line).length : 0;
-    if (leading > line_length) leading = line_length;
-    if (leading > 0) {
-      *width += (float)text_saturating_uint32(
-                    CTLineGetOffsetForStringIndex(line->line, leading, NULL)
-                    + 0.5);
-    }
-  }
-}
-
 // Shared tail of both prepare paths: the line must already be set on text.
 // Both paths store the rendered attributed string in line.attributed_string,
 // so measurement counts leading spaces from the rendered line itself.
 static void text_compute_metrics(struct text* text) {
   text_line_measure(&text->line, &text->font, &text->bounds, &text->width,
-                    &text->advance, true);
+                    &text->advance);
 }
 
 static void text_calculate_truncated_width(struct text* text) {
@@ -189,8 +57,7 @@ static void text_calculate_truncated_width(struct text* text) {
   CGRect bounds;
   float width;
   float advance;
-  text_line_measure(&measured, &text->font, &bounds, &width, &advance,
-                    true);
+  text_line_measure(&measured, &text->font, &bounds, &width, &advance);
   text->width = width;
 
   CFRelease(line);
@@ -207,17 +74,20 @@ static void text_reset_line_geometry(struct text* text) {
   text->advance = 0.f;
 }
 
+static void text_destroy_line(struct text* text);
+
 static void text_prepare_line(struct text* text) {
   if (text->markup) {
     (void)font_ensure_current(&text->font);
     CFAttributedStringRef attr_string =
       text_markup_create_attributed_string(text);
     if (!attr_string) {
+      text_destroy_line(text);
       text_reset_line_geometry(text);
       return;
     }
 
-    if (!text_install_line(&text->line, attr_string)) {
+    if (!text_line_install(&text->line, attr_string)) {
       text_reset_line_geometry(text);
       return;
     }
@@ -582,7 +452,8 @@ void text_draw(struct text* text, CGContextRef context) {
 
     CGRect bounds = shadow_get_bounds(&text->shadow, text->bounds);
     CGContextSetTextPosition(context,
-                             bounds.origin.x + text->padding_left,
+                             bounds.origin.x + text->padding_left
+                             - text->scroll,
                              bounds.origin.y + text->y_offset     );
     if (text->markup) {
       CTLineRef shadow_line = text_shadow_line(text);
@@ -683,65 +554,6 @@ void text_serialize(struct text* text, char* indent, FILE* rsp) {
   shadow_serialize(&text->shadow, deeper_indent, rsp);
   fprintf(rsp, "\n%s}", indent);
   free(deeper_indent);
-}
-
-struct text_subdomain_context {
-  struct text* text;
-  bool result;
-};
-
-static bool text_subdomain_background(FILE* rsp, const char* property, char* message, void* context) {
-  struct text_subdomain_context* subdomain_context = context;
-  subdomain_context->result = background_parse_sub_domain(&subdomain_context->text->background,
-                                                          rsp,
-                                                          token_from_cstr(property),
-                                                          message);
-  return true;
-}
-
-static bool text_subdomain_shadow(FILE* rsp, const char* property, char* message, void* context) {
-  struct text_subdomain_context* subdomain_context = context;
-  subdomain_context->result = shadow_parse_sub_domain(&subdomain_context->text->shadow,
-                                                      rsp,
-                                                      token_from_cstr(property),
-                                                      message);
-  return true;
-}
-
-static bool text_subdomain_badge(FILE* rsp, const char* property, char* message, void* context) {
-  struct text_subdomain_context* subdomain_context = context;
-  subdomain_context->result = badge_parse_sub_domain(&subdomain_context->text->badge,
-                                                     rsp,
-                                                     token_from_cstr(property),
-                                                     message);
-  return true;
-}
-
-static bool text_subdomain_font(FILE* rsp, const char* property, char* message, void* context) {
-  struct text_subdomain_context* subdomain_context = context;
-  subdomain_context->result = font_parse_sub_domain(&subdomain_context->text->font,
-                                                    rsp,
-                                                    token_from_cstr(property),
-                                                    message);
-  return true;
-}
-
-static bool text_subdomain_color(FILE* rsp, const char* property, char* message, void* context) {
-  struct text_subdomain_context* subdomain_context = context;
-  subdomain_context->result = color_parse_sub_domain(&subdomain_context->text->color,
-                                                     rsp,
-                                                     token_from_cstr(property),
-                                                     message);
-  return true;
-}
-
-static bool text_subdomain_highlight_color(FILE* rsp, const char* property, char* message, void* context) {
-  struct text_subdomain_context* subdomain_context = context;
-  subdomain_context->result = color_parse_sub_domain(&subdomain_context->text->highlight_color,
-                                                     rsp,
-                                                     token_from_cstr(property),
-                                                     message);
-  return true;
 }
 
 bool text_parse_sub_domain(struct text* text, FILE* rsp, struct token property, char* message) {
@@ -928,21 +740,22 @@ bool text_parse_sub_domain(struct text* text, FILE* rsp, struct token property, 
   else {
     char* dot = memchr(property.text, '.', property.length);
     if (dot && dot != property.text + property.length - 1) {
-      struct text_subdomain_context subdomain_context = { text, false };
-      const struct subdomain_entry subdomain_table[] = {
-        { SUB_DOMAIN_BACKGROUND,      text_subdomain_background,      &subdomain_context },
-        { SUB_DOMAIN_SHADOW,          text_subdomain_shadow,          &subdomain_context },
-        { SUB_DOMAIN_BADGE,           text_subdomain_badge,           &subdomain_context },
-        { SUB_DOMAIN_FONT,            text_subdomain_font,            &subdomain_context },
-        { SUB_DOMAIN_COLOR,           text_subdomain_color,           &subdomain_context },
-        { SUB_DOMAIN_HIGHLIGHT_COLOR, text_subdomain_highlight_color, &subdomain_context },
+      const struct subdomain_parser_entry subdomain_table[] = {
+        { SUB_DOMAIN_BACKGROUND,      (subdomain_parser)background_parse_sub_domain, &text->background },
+        { SUB_DOMAIN_SHADOW,          (subdomain_parser)shadow_parse_sub_domain,     &text->shadow },
+        { SUB_DOMAIN_BADGE,           (subdomain_parser)badge_parse_sub_domain,      &text->badge },
+        { SUB_DOMAIN_FONT,            (subdomain_parser)font_parse_sub_domain,       &text->font },
+        { SUB_DOMAIN_COLOR,           (subdomain_parser)color_parse_sub_domain,      &text->color },
+        { SUB_DOMAIN_HIGHLIGHT_COLOR, (subdomain_parser)color_parse_sub_domain,      &text->highlight_color },
       };
-      if (dispatch_subdomain(rsp,
-                             property.text,
-                             message,
-                             subdomain_table,
-                             array_count(subdomain_table))) {
-        return subdomain_context.result;
+      bool result = false;
+      if (dispatch_subdomain_parsers(rsp,
+                                     property.text,
+                                     message,
+                                     subdomain_table,
+                                     array_count(subdomain_table),
+                                     &result)) {
+        return result;
       }
       respond(rsp,
               "[!] Text: Invalid subdomain '%.*s' \n",

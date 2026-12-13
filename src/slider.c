@@ -30,9 +30,9 @@ uint32_t slider_get_percentage_for_point(struct slider* slider, CGPoint point) {
   if (width <= 0.f) return 0;
   float delta = point.x - slider->background.bounds.origin.x;
   if (delta < 0) delta = 0;
-  uint32_t percentage = delta / width * 100.f + 0.5f;
-
-  return min(percentage, 100);
+  float percentage = delta / width * 100.f + 0.5f;
+  if (!(percentage > 0.f)) return 0;
+  return percentage >= 100.f ? 100 : (uint32_t)percentage;
 }
 
 void slider_cancel_drag(struct slider* slider) {
@@ -88,7 +88,42 @@ uint32_t slider_get_length(struct slider* slider) {
   return slider->background.bounds.size.width;
 }
 
+static void slider_sync_foreground_scalars(struct slider* slider) {
+  // Derive foreground scalars from the background every layout so animated
+  // background changes (which return false at parse time) still converge.
+  // Colour, clips, image and derived bounds stay foreground-owned.
+  struct background* background = &slider->background;
+  struct background* foreground = &slider->foreground;
+  foreground->enabled = background->enabled;
+  foreground->clip = background->clip;
+  foreground->overrides_height = background->overrides_height;
+  foreground->configured_height = background->configured_height;
+  foreground->padding_left = background->padding_left;
+  foreground->padding_right = background->padding_right;
+  foreground->x_offset = background->x_offset;
+  foreground->y_offset = background->y_offset;
+  foreground->border_width = background->border_width;
+  foreground->corner_radius = background->corner_radius;
+  foreground->shadow = background->shadow;
+  foreground->border_color = background->border_color;
+  foreground->gradient_enabled = background->gradient_enabled;
+  foreground->gradient_angle = background->gradient_angle;
+  foreground->gradient_color_1 = background->gradient_color_1;
+  foreground->gradient_color_2 = background->gradient_color_2;
+  foreground->image.enabled = background->image.enabled;
+  foreground->image.rotation = background->image.rotation;
+  foreground->image.corner_radius = background->image.corner_radius;
+  foreground->image.border_width = background->image.border_width;
+  foreground->image.border_color = background->image.border_color;
+  foreground->image.padding_left = background->image.padding_left;
+  foreground->image.padding_right = background->image.padding_right;
+  foreground->image.y_offset = background->image.y_offset;
+  foreground->image.shadow = background->image.shadow;
+  image_set_scale(&foreground->image, background->image.scale);
+}
+
 void slider_calculate_bounds(struct slider* slider, uint32_t x, uint32_t y) {
+  slider_sync_foreground_scalars(slider);
   if (slider->knob.font.font_changed && slider->knob.string)
     text_set_string(&slider->knob, slider->knob.string, true);
 
@@ -150,46 +185,43 @@ void slider_serialize(struct slider* slider, char* indent, FILE* rsp) {
   free(deeper_indent);
 }
 
-struct slider_subdomain_context {
-  struct slider* slider;
-  bool needs_refresh;
-};
-
-static bool slider_subdomain_background(FILE* rsp, const char* property, char* message, void* context) {
-  struct slider_subdomain_context* subdomain_context = context;
-  struct slider* slider = subdomain_context->slider;
+static bool slider_subdomain_background(void* component, FILE* rsp, struct token property, char* message) {
+  struct slider* slider = component;
   // Parse once into the background. Colour belongs there only: mirroring it
   // into the foreground would register colour animations a reset cannot
   // reliably cancel, and a set_color reset would re-enable a disabled
   // foreground. Non-colour state is mirrored into the foreground instead of
   // parsing (and decoding/responding) twice.
-  const char* first_dot = strchr(property, '.');
-  struct token first_segment = { (char*)property,
-                                 first_dot ? (int)(first_dot - property)
-                                           : (int)strlen(property) };
-  char* background_property = string_copy((char*)property);
-  struct token background_token = { background_property, strlen(background_property) };
-  subdomain_context->needs_refresh = background_parse_sub_domain(&slider->background,
-                                                                 rsp,
-                                                                 background_token,
-                                                                 message                 );
-  free(background_property);
+  const char* first_dot = memchr(property.text, '.', property.length);
+  struct token first_segment = { property.text,
+                                 first_dot ? (int)(first_dot - property.text)
+                                           : (int)property.length };
+  CGImageRef old_image_ref = slider->background.image.image_ref;
+  struct image* old_link = slider->background.image.link;
+  char* old_symbol_name = slider->background.image.symbol_name
+                          ? string_copy(slider->background.image.symbol_name)
+                          : NULL;
+  bool changed = background_parse_sub_domain(&slider->background,
+                                             rsp,
+                                             property,
+                                             message);
 
-  if (!token_equals(first_segment, PROPERTY_COLOR)) {
+  bool symbol_unchanged = (!old_symbol_name && !slider->background.image.symbol_name)
+                          || (old_symbol_name && slider->background.image.symbol_name
+                              && strcmp(old_symbol_name,
+                                        slider->background.image.symbol_name) == 0);
+  bool identity_changed = slider->background.image.image_ref != old_image_ref
+                          || slider->background.image.link != old_link
+                          || !symbol_unchanged;
+  free(old_symbol_name);
+
+  if (changed && identity_changed && !token_equals(first_segment, PROPERTY_COLOR)) {
     struct color foreground_color = slider->foreground.color;
+    background_destroy(&slider->foreground);
     background_copy(&slider->foreground, &slider->background);
     slider->foreground.color = foreground_color;
   }
-  return true;
-}
-
-static bool slider_subdomain_knob(FILE* rsp, const char* property, char* message, void* context) {
-  struct slider_subdomain_context* subdomain_context = context;
-  subdomain_context->needs_refresh = text_parse_sub_domain(&subdomain_context->slider->knob,
-                                                           rsp,
-                                                           token_from_cstr(property),
-                                                           message                 );
-  return true;
+  return changed;
 }
 
 bool slider_parse_sub_domain(struct slider* slider, FILE* rsp, struct token property, char* message) {
@@ -238,17 +270,18 @@ bool slider_parse_sub_domain(struct slider* slider, FILE* rsp, struct token prop
   else {
     char* dot = memchr(property.text, '.', property.length);
     if (dot && dot != property.text + property.length - 1) {
-      struct slider_subdomain_context subdomain_context = { slider, false };
-      const struct subdomain_entry subdomain_table[] = {
-        { SUB_DOMAIN_BACKGROUND, slider_subdomain_background, &subdomain_context },
-        { SUB_DOMAIN_KNOB,       slider_subdomain_knob,       &subdomain_context },
+      const struct subdomain_parser_entry subdomain_table[] = {
+        { SUB_DOMAIN_BACKGROUND, slider_subdomain_background,                    slider },
+        { SUB_DOMAIN_KNOB,       (subdomain_parser)text_parse_sub_domain,        &slider->knob },
       };
-      if (dispatch_subdomain(rsp,
-                             property.text,
-                             message,
-                             subdomain_table,
-                             array_count(subdomain_table))) {
-        return subdomain_context.needs_refresh;
+      bool result = false;
+      if (dispatch_subdomain_parsers(rsp,
+                                     property.text,
+                                     message,
+                                     subdomain_table,
+                                     array_count(subdomain_table),
+                                     &result)) {
+        return result;
       }
       respond(rsp,
               "[!] Slider: Invalid subdomain '%.*s' \n",

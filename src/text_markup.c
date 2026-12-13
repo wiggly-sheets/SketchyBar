@@ -9,15 +9,43 @@ struct markup_run {
   CFIndex offset;
 };
 
-static const unsigned char* text_markup_sgr_escape_end(const unsigned char* p) {
+static const unsigned char* text_markup_parse_sgr_escape(const unsigned char* p,
+                                                                  int* params,
+                                                                  int* nparams_out,
+                                                                  bool* overflow_out) {
   if (!p || p[0] != 0x1b || p[1] != '[') return NULL;
+
   const unsigned char* q = p + 2;
-  while ((*q >= '0' && *q <= '9') || *q == ';') q++;
-  return *q == 'm' ? q + 1 : NULL;
+  int nparams = 0;
+  bool overflow = false;
+  if (*q != 'm') {
+    for (;;) {
+      int value = 0;
+      bool digits = false;
+      while (*q >= '0' && *q <= '9') {
+        if (value < 100000) value = value * 10 + (*q - '0');
+        digits = true;
+        q++;
+      }
+      if (nparams < 32) params[nparams++] = digits ? value : 0;
+      else overflow = true;
+      if (*q == ';') {
+        q++;
+        if (*q == 'm') break;
+        continue;
+      }
+      break;
+    }
+  }
+  if (*q != 'm') return NULL;
+  *nparams_out = nparams;
+  *overflow_out = overflow;
+  return q + 1;
 }
 
 CFAttributedStringRef text_markup_create_attributed_string(struct text* text) {
   CFMutableStringRef string = CFStringCreateMutable(NULL, 0);
+  if (!string) return NULL;
   int run_capacity = TEXT_MARKUP_INITIAL_RUNS;
   struct markup_run* runs = malloc(run_capacity * sizeof *runs);
   if (!runs) {
@@ -34,26 +62,13 @@ CFAttributedStringRef text_markup_create_attributed_string(struct text* text) {
   const unsigned char* p = (const unsigned char*)text->string;
   while (*p) {
     if (p[0] == 0x1b && p[1] == '[') {
-      const unsigned char* escape_end = text_markup_sgr_escape_end(p);
-      const unsigned char* q = p + 2;
       int params[32];
       int nparams = 0;
       bool overflow = false;
-      while (*q && *q != 'm') {
-        int value = 0;
-        bool digits = false;
-        while (*q >= '0' && *q <= '9') {
-          if (value < 100000) value = value * 10 + (*q - '0');
-          digits = true;
-          q++;
-        }
-        if (nparams < 32) params[nparams++] = digits ? value : 0;
-        else overflow = true;
-        if (*q == ';') q++;
-        else break;
-      }
+      const unsigned char* escape_end =
+        text_markup_parse_sgr_escape(p, params, &nparams, &overflow);
 
-      if (escape_end && *q == 'm') {
+      if (escape_end) {
         if (overflow) {
           p = escape_end;
           continue;
@@ -127,6 +142,13 @@ CFAttributedStringRef text_markup_create_attributed_string(struct text* text) {
 
   CFIndex total = CFStringGetLength(string);
   CFMutableAttributedStringRef attr_string = CFAttributedStringCreateMutable(NULL, total);
+  if (!attr_string) {
+    for (int i = 0; i < run_count; i++)
+      if (runs[i].color) CFRelease(runs[i].color);
+    free(runs);
+    CFRelease(string);
+    return NULL;
+  }
   CFAttributedStringReplaceString(attr_string, CFRangeMake(0, 0), string);
 
   for (int i = 0; i < run_count; i++) {

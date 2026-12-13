@@ -21,6 +21,23 @@ void font_register(char* font_path) {
   free(font_path);
 }
 
+static bool font_parse_feature_pair(const char* feature, int* name_out, int* selector_out) {
+  const char* colon = strchr(feature, ':');
+  if (!colon) return false;
+
+  struct token name_token = { (char*)feature, (uint32_t)(colon - feature) };
+  struct token value_token = { (char*)colon + 1, strlen(colon + 1) };
+  int64_t name;
+  int64_t selector;
+  if (!token_to_int64(name_token, &name) || !token_to_int64(value_token, &selector))
+    return false;
+  if (name < INT32_MIN || name > INT32_MAX || selector < INT32_MIN || selector > INT32_MAX)
+    return false;
+  *name_out = (int)name;
+  *selector_out = (int)selector;
+  return true;
+}
+
 bool font_create_ctfont(struct font* font) {
 
   CFStringRef family_ref = font->family
@@ -110,10 +127,14 @@ bool font_create_ctfont(struct font* font) {
     }
 
     while (feature) {
+      const void* setting_keys[2];
+      const void* setting_values[2];
+      CFTypeRef owned[2] = { NULL, NULL };
+
       int feature_name = 0;
       int feature_selector = 0;
 
-      if (sscanf(feature, "%d:%d", &feature_name, &feature_selector) == 2) {
+      if (font_parse_feature_pair(feature, &feature_name, &feature_selector)) {
         CFNumberRef name = CFNumberCreate(NULL, kCFNumberIntType, &feature_name);
         CFNumberRef value = CFNumberCreate(NULL, kCFNumberIntType, &feature_selector);
 
@@ -124,29 +145,12 @@ bool font_create_ctfont(struct font* font) {
           continue;
         }
 
-        const void* setting_keys[] = { kCTFontFeatureTypeIdentifierKey,
-                                       kCTFontFeatureSelectorIdentifierKey };
-        const void* setting_values[] = { name, value };
-
-        CFDictionaryRef setting = CFDictionaryCreate(NULL,
-                                                     setting_keys,
-                                                     setting_values,
-                                                     array_count(setting_keys),
-                                                     &kCFTypeDictionaryKeyCallBacks,
-                                                     &kCFTypeDictionaryValueCallBacks);
-
-        if (!setting) {
-          CFRelease(name);
-          CFRelease(value);
-          feature = strtok(NULL, ",");
-          continue;
-        }
-
-        CFArrayAppendValue(settings, setting);
-
-        CFRelease(setting);
-        CFRelease(name);
-        CFRelease(value);
+        setting_keys[0] = kCTFontFeatureTypeIdentifierKey;
+        setting_keys[1] = kCTFontFeatureSelectorIdentifierKey;
+        setting_values[0] = name;
+        setting_values[1] = value;
+        owned[0] = name;
+        owned[1] = value;
       } else {
         // '+feat' or 'feat' to enable, '-feat' to disable
         int feature_value = 1;
@@ -170,30 +174,33 @@ bool font_create_ctfont(struct font* font) {
           continue;
         }
 
-        const void* setting_keys[] = { kCTFontOpenTypeFeatureTag,
-                                       kCTFontOpenTypeFeatureValue };
-        const void* setting_values[] = { tag, value };
-
-        CFDictionaryRef setting = CFDictionaryCreate(NULL,
-                                                     setting_keys,
-                                                     setting_values,
-                                                     array_count(setting_keys),
-                                                     &kCFTypeDictionaryKeyCallBacks,
-                                                     &kCFTypeDictionaryValueCallBacks);
-
-        if (!setting) {
-          CFRelease(value);
-          CFRelease(tag);
-          feature = strtok(NULL, ",");
-          continue;
-        }
-
-        CFArrayAppendValue(settings, setting);
-
-        CFRelease(setting);
-        CFRelease(value);
-        CFRelease(tag);
+        setting_keys[0] = kCTFontOpenTypeFeatureTag;
+        setting_keys[1] = kCTFontOpenTypeFeatureValue;
+        setting_values[0] = tag;
+        setting_values[1] = value;
+        owned[0] = tag;
+        owned[1] = value;
       }
+
+      CFDictionaryRef setting = CFDictionaryCreate(NULL,
+                                                   setting_keys,
+                                                   setting_values,
+                                                   array_count(setting_keys),
+                                                   &kCFTypeDictionaryKeyCallBacks,
+                                                   &kCFTypeDictionaryValueCallBacks);
+
+      if (!setting) {
+        CFRelease(owned[0]);
+        CFRelease(owned[1]);
+        feature = strtok(NULL, ",");
+        continue;
+      }
+
+      CFArrayAppendValue(settings, setting);
+
+      CFRelease(setting);
+      CFRelease(owned[0]);
+      CFRelease(owned[1]);
 
       feature = strtok(NULL, ",");
     }
@@ -384,7 +391,7 @@ bool font_parse_sub_domain(struct font* font, FILE* rsp, struct token property, 
     struct token token = get_token(&message);
     needs_refresh = font_set_typographical_width(font, evaluate_boolean_state(token, font->typographical_width));
   } else {
-    respond(rsp, "[!] Text: Invalid property '%s'\n", property.text);
+    respond(rsp, "[!] Text: Invalid property '%.*s'\n", (int)property.length, property.text);
   }
 
   return needs_refresh;

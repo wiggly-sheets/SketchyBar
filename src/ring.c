@@ -104,20 +104,15 @@ static bool ring_set_width(struct ring* ring, int width) {
     changed = true;
   }
 
-  if (ring->line_width > (float)ring->width) {
-    ring->line_width = (float)ring->width;
-    changed = true;
-  }
-
   return changed;
 }
 
 static bool ring_set_line_width(struct ring* ring, float line_width) {
   if (!float_is_finite(line_width) || !(line_width > 0.f)) return false;
 
-  float target_line_width = min(line_width, (float)ring->width);
-  if (ring->line_width == target_line_width) return false;
-  ring->line_width = target_line_width;
+  // Store raw; ring_clamped_line_width clamps non-destructively at render.
+  if (ring->line_width == line_width) return false;
+  ring->line_width = line_width;
   return true;
 }
 
@@ -337,61 +332,29 @@ void ring_destroy(struct ring* ring) {
   ring_clear_pointers(ring);
 }
 
-struct ring_subdomain_context {
-  struct ring* ring;
-  bool needs_refresh;
-};
-
-static bool ring_subdomain_color(FILE* rsp, const char* property, char* message, void* context) {
-  struct ring_subdomain_context* subdomain_context = context;
-  subdomain_context->needs_refresh = color_parse_sub_domain(&subdomain_context->ring->color,
-                                                            rsp,
-                                                            token_from_cstr(property),
-                                                            message                 );
-  return true;
-}
-
-static bool ring_subdomain_track_color(FILE* rsp, const char* property, char* message, void* context) {
-  struct ring_subdomain_context* subdomain_context = context;
-  subdomain_context->needs_refresh = color_parse_sub_domain(&subdomain_context->ring->track_color,
-                                                            rsp,
-                                                            token_from_cstr(property),
-                                                            message                   );
-  return true;
-}
-
-static bool ring_subdomain_marker(FILE* rsp, const char* property, char* message, void* context) {
-  struct ring_subdomain_context* subdomain_context = context;
-  struct ring* ring = subdomain_context->ring;
-  struct token entry = token_from_cstr(property);
+static bool ring_subdomain_marker(void* component, FILE* rsp, struct token property, char* message) {
+  struct ring* ring = component;
+  bool needs_refresh = false;
+  struct token entry = property;
   char* message_cursor = message;
   if (token_equals(entry, PROPERTY_ICON)) {
-    subdomain_context->needs_refresh = ring_set_marker_icon(ring, token_to_string(get_token(&message_cursor)));
+    needs_refresh = ring_set_marker_icon(ring, token_to_string(get_token(&message_cursor)));
   } else if (token_equals(entry, PROPERTY_POSITION)) {
     struct token token = get_token(&message_cursor);
     char marker_position = ring_marker_position_from_token(token);
     if (marker_position == 0) {
-      respond(rsp, "[!] Ring: Invalid marker position '%s'\n", token.text);
-      subdomain_context->needs_refresh = false;
+      respond(rsp, "[!] Ring: Invalid marker position '%.*s'\n", (int)token.length, token.text);
+      needs_refresh = false;
     } else {
-      subdomain_context->needs_refresh = ring_set_marker_position(ring, marker_position);
+      needs_refresh = ring_set_marker_position(ring, marker_position);
     }
   } else {
-    subdomain_context->needs_refresh = text_parse_sub_domain(&ring->marker,
-                                                             rsp,
-                                                             entry,
-                                                             message);
+    needs_refresh = text_parse_sub_domain(&ring->marker,
+                                          rsp,
+                                          entry,
+                                          message);
   }
-  return true;
-}
-
-static bool ring_subdomain_badge(FILE* rsp, const char* property, char* message, void* context) {
-  struct ring_subdomain_context* subdomain_context = context;
-  subdomain_context->needs_refresh = badge_parse_sub_domain(&subdomain_context->ring->badge,
-                                                            rsp,
-                                                            token_from_cstr(property),
-                                                            message                 );
-  return true;
+  return needs_refresh;
 }
 
 bool ring_parse_sub_domain(struct ring* ring, FILE* rsp, struct token property, char* message) {
@@ -429,7 +392,7 @@ bool ring_parse_sub_domain(struct ring* ring, FILE* rsp, struct token property, 
     struct token token = get_token(&message);
     float line_width = token_to_float(token);
     if (!float_is_finite(line_width) || !(line_width > 0.f)) {
-      respond(rsp, "[!] Ring: Invalid line_width '%s'\n", token.text);
+      respond(rsp, "[!] Ring: Invalid line_width '%.*s'\n", (int)token.length, token.text);
     } else {
       ANIMATE_FLOAT(ring_set_line_width,
                     ring,
@@ -441,7 +404,7 @@ bool ring_parse_sub_domain(struct ring* ring, FILE* rsp, struct token property, 
     struct token token = get_token(&message);
     int64_t width;
     if (!token_to_int64(token, &width) || width <= 0 || width > RING_DIAMETER_MAX) {
-      respond(rsp, "[!] Ring: Invalid width '%s'\n", token.text);
+      respond(rsp, "[!] Ring: Invalid width '%.*s'\n", (int)token.length, token.text);
     } else {
       ANIMATE(ring_set_width,
               ring,
@@ -465,7 +428,7 @@ bool ring_parse_sub_domain(struct ring* ring, FILE* rsp, struct token property, 
     struct token token = get_token(&message);
     char cap = ring_cap_from_token(token);
     if (cap == 0) {
-      respond(rsp, "[!] Ring: Invalid cap '%s'\n", token.text);
+      respond(rsp, "[!] Ring: Invalid cap '%.*s'\n", (int)token.length, token.text);
     } else {
       needs_refresh = ring_set_cap(ring, cap);
     }
@@ -479,19 +442,20 @@ bool ring_parse_sub_domain(struct ring* ring, FILE* rsp, struct token property, 
   else {
     char* dot = memchr(property.text, '.', property.length);
     if (dot && dot != property.text + property.length - 1) {
-      struct ring_subdomain_context subdomain_context = { ring, false };
-      const struct subdomain_entry subdomain_table[] = {
-        { SUB_DOMAIN_COLOR,       ring_subdomain_color,       &subdomain_context },
-        { PROPERTY_TRACK_COLOR,   ring_subdomain_track_color, &subdomain_context },
-        { SUB_DOMAIN_MARKER,      ring_subdomain_marker,      &subdomain_context },
-        { SUB_DOMAIN_BADGE,       ring_subdomain_badge,       &subdomain_context },
+      const struct subdomain_parser_entry subdomain_table[] = {
+        { SUB_DOMAIN_COLOR,     (subdomain_parser)color_parse_sub_domain, &ring->color },
+        { PROPERTY_TRACK_COLOR, (subdomain_parser)color_parse_sub_domain, &ring->track_color },
+        { SUB_DOMAIN_MARKER,    ring_subdomain_marker,                    ring },
+        { SUB_DOMAIN_BADGE,     (subdomain_parser)badge_parse_sub_domain, &ring->badge },
       };
-      if (dispatch_subdomain(rsp,
-                             property.text,
-                             message,
-                             subdomain_table,
-                             array_count(subdomain_table))) {
-        return subdomain_context.needs_refresh;
+      bool result = false;
+      if (dispatch_subdomain_parsers(rsp,
+                                     property.text,
+                                     message,
+                                     subdomain_table,
+                                     array_count(subdomain_table),
+                                     &result)) {
+        return result;
       }
       respond(rsp,
               "[!] Ring: Invalid subdomain '%.*s'\n",

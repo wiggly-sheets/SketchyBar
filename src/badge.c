@@ -1,5 +1,4 @@
 #include "badge.h"
-#include "text.h"
 #include "bar_manager.h"
 
 static void badge_reset_line_geometry(struct badge* badge) {
@@ -20,8 +19,7 @@ static void badge_prepare_line(struct badge* badge) {
                     &badge->font,
                     &badge->bounds,
                     &badge->width,
-                    &badge->advance,
-                    true);
+                    &badge->advance);
 }
 
 static bool badge_set_string(struct badge* badge, char* string, bool forced) {
@@ -417,76 +415,45 @@ void badge_serialize(struct badge* badge, char* indent, FILE* rsp) {
   free(deeper_indent);
 }
 
-struct badge_subdomain_context {
-  struct badge* badge;
-  bool result;
-};
-
-static bool badge_subdomain_font(FILE* rsp, const char* property, char* message, void* context) {
-  struct badge_subdomain_context* subdomain_context = context;
-  subdomain_context->result = font_parse_sub_domain(&subdomain_context->badge->font,
-                                                    rsp,
-                                                    token_from_cstr(property),
-                                                    message);
-  return true;
-}
-
-static bool badge_subdomain_color(FILE* rsp, const char* property, char* message, void* context) {
-  struct badge_subdomain_context* subdomain_context = context;
-  subdomain_context->result = color_parse_sub_domain(&subdomain_context->badge->color,
-                                                     rsp,
-                                                     token_from_cstr(property),
-                                                     message);
-  return true;
-}
-
-static bool badge_subdomain_background(FILE* rsp, const char* property, char* message, void* context) {
-  struct badge_subdomain_context* subdomain_context = context;
-  subdomain_context->result = background_parse_sub_domain(&subdomain_context->badge->background,
-                                                          rsp,
-                                                          token_from_cstr(property),
-                                                          message);
-  return true;
-}
-
-static bool badge_subdomain_text_glyph(FILE* rsp, const char* property, char* message, struct badge_subdomain_context* subdomain_context, const char* subdom) {
+static bool badge_subdomain_text_glyph(void* component, FILE* rsp, struct token property, char* message, const char* subdom) {
+  struct badge* badge = component;
   bool needs_refresh = false;
-  struct token entry = token_from_cstr(property);
+  struct token entry = property;
   if (token_equals(entry, PROPERTY_XOFFSET)) {
     struct token token = get_token(&message);
     ANIMATE(badge_set_text_xoffset,
-            subdomain_context->badge,
-            subdomain_context->badge->text_x_offset,
+            badge,
+            badge->text_x_offset,
             token_to_int(token));
   }
   else if (token_equals(entry, PROPERTY_YOFFSET)) {
     struct token token = get_token(&message);
     ANIMATE(badge_set_text_yoffset,
-            subdomain_context->badge,
-            subdomain_context->badge->text_y_offset,
+            badge,
+            badge->text_y_offset,
             token_to_int(token));
   }
   else {
-    respond(rsp, "[!] Badge: Invalid %s property '%s'\n",
+    respond(rsp, "[!] Badge: Invalid %s property '%.*s'\n",
             subdom,
+            (int)entry.length,
             entry.text  );
   }
-  subdomain_context->result = needs_refresh;
-  return true;
+  return needs_refresh;
 }
 
-static bool badge_subdomain_text(FILE* rsp, const char* property, char* message, void* context) {
-  return badge_subdomain_text_glyph(rsp, property, message, context, SUB_DOMAIN_TEXT);
+static bool badge_subdomain_text(void* component, FILE* rsp, struct token property, char* message) {
+  return badge_subdomain_text_glyph(component, rsp, property, message, SUB_DOMAIN_TEXT);
 }
 
-static bool badge_subdomain_glyph(FILE* rsp, const char* property, char* message, void* context) {
-  return badge_subdomain_text_glyph(rsp, property, message, context, SUB_DOMAIN_GLYPH);
+static bool badge_subdomain_glyph(void* component, FILE* rsp, struct token property, char* message) {
+  return badge_subdomain_text_glyph(component, rsp, property, message, SUB_DOMAIN_GLYPH);
 }
 
 bool badge_parse_sub_domain(struct badge* badge, FILE* rsp, struct token property, char* message) {
   bool needs_refresh = false;
   if (token_equals(property, PROPERTY_STRING)) {
-    return badge_set_string(badge, token_to_string(get_token(&message)), false);
+    return badge_set_value(badge, token_to_string(get_token(&message)));
   } else if (token_equals(property, PROPERTY_VALUE)) {
     return badge_set_value(badge, token_to_string(get_token(&message)));
   } else if (token_equals(property, PROPERTY_DRAWING)) {
@@ -562,20 +529,21 @@ bool badge_parse_sub_domain(struct badge* badge, FILE* rsp, struct token propert
   } else {
     char* dot = memchr(property.text, '.', property.length);
     if (dot && dot != property.text + property.length - 1) {
-      struct badge_subdomain_context subdomain_context = { badge, false };
-      const struct subdomain_entry subdomain_table[] = {
-        { SUB_DOMAIN_FONT,       badge_subdomain_font,       &subdomain_context },
-        { SUB_DOMAIN_COLOR,      badge_subdomain_color,      &subdomain_context },
-        { SUB_DOMAIN_TEXT,       badge_subdomain_text,       &subdomain_context },
-        { SUB_DOMAIN_GLYPH,      badge_subdomain_glyph,      &subdomain_context },
-        { SUB_DOMAIN_BACKGROUND, badge_subdomain_background, &subdomain_context },
+      const struct subdomain_parser_entry subdomain_table[] = {
+        { SUB_DOMAIN_FONT,       (subdomain_parser)font_parse_sub_domain,       &badge->font },
+        { SUB_DOMAIN_COLOR,      (subdomain_parser)color_parse_sub_domain,      &badge->color },
+        { SUB_DOMAIN_TEXT,       badge_subdomain_text,                          badge },
+        { SUB_DOMAIN_GLYPH,      badge_subdomain_glyph,                         badge },
+        { SUB_DOMAIN_BACKGROUND, (subdomain_parser)background_parse_sub_domain, &badge->background },
       };
-      if (dispatch_subdomain(rsp,
-                             property.text,
-                             message,
-                             subdomain_table,
-                             array_count(subdomain_table))) {
-        return subdomain_context.result;
+      bool result = false;
+      if (dispatch_subdomain_parsers(rsp,
+                                     property.text,
+                                     message,
+                                     subdomain_table,
+                                     array_count(subdomain_table),
+                                     &result)) {
+        return result;
       }
       respond(rsp,
               "[!] Badge: Invalid subdomain '%.*s'\n",

@@ -4,14 +4,6 @@
 #include <string.h>
 #include "misc/helpers.h"
 
-// Bit-level finiteness test for stored floats: isfinite may fold under
-// -ffast-math, and NaN passes every ordinary comparison.
-static inline bool float_is_finite(float value) {
-  uint32_t bits;
-  memcpy(&bits, &value, sizeof bits);
-  return (bits & 0x7fffffffu) < 0x7f800000u;
-}
-
 struct font {
   CTFontRef ct_font;
 

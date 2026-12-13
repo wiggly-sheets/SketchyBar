@@ -83,7 +83,14 @@ static bool image_load_app(FILE* rsp, const char* app_value, struct image_load_d
 }
 
 static bool image_load_space(FILE* rsp, const char* app_value, struct image_load_data* data) {
-  uint32_t sid = atoi(app_value);
+  struct token sid_token = { (char*)app_value, strlen(app_value) };
+  int64_t sid64;
+  if (!token_to_int64(sid_token, &sid64) || sid64 < 0
+      || sid64 > (int64_t)UINT32_MAX) {
+    respond(rsp, "[!] Image: Invalid Space ID: '%s'\n", app_value);
+    return false;
+  }
+  uint32_t sid = (uint32_t)sid64;
   CGImageRef space_img = space_capture(sid);
   if (!space_img) {
     respond(rsp, "[!] Image: Invalid Space ID: '%s'\n", app_value);
@@ -394,8 +401,16 @@ void image_draw(struct image* image, CGContextRef context) {
   CGFloat corner_radius = clamp_corner_radius(image->corner_radius,
                                               image->bounds.size);
 
+  CGContextSaveGState(context);
+  if (image->rotation != 0.0f) {
+    CGFloat cx = image->bounds.origin.x + image->bounds.size.width / 2.0;
+    CGFloat cy = image->bounds.origin.y + image->bounds.size.height / 2.0;
+    CGContextTranslateCTM(context, cx, cy);
+    // Stored and serialized in degrees; Core Graphics takes radians.
+    CGContextRotateCTM(context, image->rotation * M_PI / 180.);
+    CGContextTranslateCTM(context, -cx, -cy);
+  }
   if (image->shadow.enabled) {
-    CGContextSaveGState(context);
     CGRect sbounds = shadow_get_bounds(&image->shadow, image->bounds);
     CGContextSetRGBFillColor(context, image->shadow.color.r, image->shadow.color.g, image->shadow.color.b, image->shadow.color.a);
     CGMutablePathRef path = CGPathCreateMutable();
@@ -408,17 +423,6 @@ void image_draw(struct image* image, CGContextRef context) {
     CGContextAddPath(context, path);
     CGContextDrawPath(context, kCGPathFill);
     CFRelease(path);
-CGContextRestoreGState(context);
-  }
-
-  CGContextSaveGState(context);
-  if (image->rotation != 0.0f) {
-    CGFloat cx = image->bounds.origin.x + image->bounds.size.width / 2.0;
-    CGFloat cy = image->bounds.origin.y + image->bounds.size.height / 2.0;
-    CGContextTranslateCTM(context, cx, cy);
-    // Stored and serialized in degrees; Core Graphics takes radians.
-    CGContextRotateCTM(context, image->rotation * M_PI / 180.);
-    CGContextTranslateCTM(context, -cx, -cy);
   }
   {
     CGMutablePathRef path = CGPathCreateMutable();
@@ -526,29 +530,6 @@ void image_serialize(struct image* image, char* indent, FILE* rsp) {
   fprintf(rsp, ",\n%s\"rotation\": %f", indent, image->rotation);
 }
 
-struct image_subdomain_context {
-  struct image* image;
-  bool result;
-};
-
-static bool image_subdomain_border_color(FILE* rsp, const char* property, char* message, void* context) {
-  struct image_subdomain_context* subdomain_context = context;
-  subdomain_context->result = color_parse_sub_domain(&subdomain_context->image->border_color,
-                                                     rsp,
-                                                     token_from_cstr(property),
-                                                     message);
-  return true;
-}
-
-static bool image_subdomain_shadow(FILE* rsp, const char* property, char* message, void* context) {
-  struct image_subdomain_context* subdomain_context = context;
-  subdomain_context->result = shadow_parse_sub_domain(&subdomain_context->image->shadow,
-                                                      rsp,
-                                                      token_from_cstr(property),
-                                                      message);
-  return true;
-}
-
 bool image_parse_sub_domain(struct image* image, FILE* rsp, struct token property, char* message) {
   bool needs_refresh = false;
   if (token_equals(property, PROPERTY_STRING)) {
@@ -626,7 +607,7 @@ bool image_parse_sub_domain(struct image* image, FILE* rsp, struct token propert
     else if (token_equals(mode_token, "draw"))
       image->symbol_mode = IMAGE_SYMBOL_MODE_DRAW;
     else {
-      respond(rsp, "[!] Image: Invalid symbol_mode '%s'\n", mode_token.text);
+      respond(rsp, "[!] Image: Invalid symbol_mode '%.*s'\n", (int)mode_token.length, mode_token.text);
       valid = false;
     }
     if (valid && image->symbol_name) needs_refresh = image_reload_symbol(image);
@@ -640,17 +621,18 @@ bool image_parse_sub_domain(struct image* image, FILE* rsp, struct token propert
   else {
     char* dot = memchr(property.text, '.', property.length);
     if (dot && dot != property.text + property.length - 1) {
-      struct image_subdomain_context subdomain_context = { image, false };
-      const struct subdomain_entry subdomain_table[] = {
-        { SUB_DOMAIN_BORDER_COLOR, image_subdomain_border_color, &subdomain_context },
-        { SUB_DOMAIN_SHADOW,       image_subdomain_shadow,       &subdomain_context },
+      const struct subdomain_parser_entry subdomain_table[] = {
+        { SUB_DOMAIN_BORDER_COLOR, (subdomain_parser)color_parse_sub_domain,  &image->border_color },
+        { SUB_DOMAIN_SHADOW,       (subdomain_parser)shadow_parse_sub_domain, &image->shadow },
       };
-      if (dispatch_subdomain(rsp,
-                             property.text,
-                             message,
-                             subdomain_table,
-                             array_count(subdomain_table))) {
-        return subdomain_context.result;
+      bool result = false;
+      if (dispatch_subdomain_parsers(rsp,
+                                     property.text,
+                                     message,
+                                     subdomain_table,
+                                     array_count(subdomain_table),
+                                     &result)) {
+        return result;
       }
       respond(rsp,
               "[?] Image: Invalid subdomain: %.*s \n",

@@ -463,6 +463,18 @@ static void test_ring_line_width_parse(void) {
   expect(!ring_parse_sub_domain(&ring, stderr, property, inf_message),
          "inf line_width rejected");
   expect(ring.line_width == 2.f, "inf line_width leaves value unchanged");
+
+  char wide_message[8] = "30";
+  ring_parse_sub_domain(&ring, stderr, property, wide_message);
+  expect(ring.line_width == 30.f,
+         "line_width above width stored raw, clamped only at render");
+
+  struct token width_property = { (char*)PROPERTY_WIDTH,
+                                  strlen(PROPERTY_WIDTH) };
+  char width_message[8] = "100";
+  ring_parse_sub_domain(&ring, stderr, width_property, width_message);
+  expect(ring.width == 100 && ring.line_width == 30.f,
+         "growing width preserves stored line_width");
   ring_destroy(&ring);
 }
 
@@ -581,6 +593,117 @@ static void test_serialize_font_state(void) {
     fclose(stream);
   }
   badge_destroy(&badge);
+}
+
+static void expect_token_int64(const char* text, bool ok, int64_t expected) {
+  struct token token = { (char*)text, strlen(text) };
+  int64_t out = 0;
+  bool result = token_to_int64(token, &out);
+  expect(result == ok, "token_to_int64 validity");
+  if (ok && result) expect(out == expected, "token_to_int64 value");
+}
+
+static void test_token_to_int64(void) {
+  expect_token_int64("", false, 0);
+  expect_token_int64("12x", false, 0);
+  expect_token_int64("08", false, 0);
+  expect_token_int64("010", true, 8);
+  expect_token_int64("0x10", true, 16);
+  expect_token_int64("0Xff", true, 255);
+  expect_token_int64("-9223372036854775808", true, INT64_MIN);
+  expect_token_int64("9223372036854775807", true, INT64_MAX);
+  expect_token_int64("9223372036854775808", false, 0);
+  expect_token_int64("-9223372036854775809", false, 0);
+  expect_token_int64("+", false, 0);
+  expect_token_int64("4294967296", true, 4294967296LL);
+}
+
+static void test_image_corner_radius_parse(void) {
+  struct image image = { 0 };
+  image_init(&image);
+  struct token property = { (char*)PROPERTY_CORNER_RADIUS,
+                            strlen(PROPERTY_CORNER_RADIUS) };
+
+  char negative[8] = "-5";
+  image_parse_sub_domain(&image, stderr, property, negative);
+  expect(image.corner_radius == 0, "negative corner radius clamps to zero");
+
+  char normal[8] = "12";
+  image_parse_sub_domain(&image, stderr, property, normal);
+  expect(image.corner_radius == 12, "corner radius parses");
+  image_destroy(&image);
+}
+
+static void test_slider_background_mirror_twice(void) {
+  struct slider slider = { 0 };
+  slider_init(&slider);
+  background_get_clip(&slider.foreground, 1);
+
+  CGColorSpaceRef color_space = CGColorSpaceCreateDeviceRGB();
+  CGContextRef bitmap = CGBitmapContextCreate(NULL, 1, 1, 8, 4, color_space,
+                                              kCGImageAlphaPremultipliedLast);
+  CGColorSpaceRelease(color_space);
+  CGImageRef pixel = CGBitmapContextCreateImage(bitmap);
+  CGContextRelease(bitmap);
+  image_set_image(&slider.foreground.image, pixel,
+                  (CGRect){{0, 0}, {1, 1}}, true);
+
+  char property_text[] = "background.height";
+  struct token property = { property_text, strlen(property_text) };
+  char message[8] = "33";
+  expect(slider_parse_sub_domain(&slider, stderr, property, message),
+         "first slider background parse");
+  slider_calculate_bounds(&slider, 0, 0);
+  expect(slider.foreground.configured_height == 33
+         && slider.foreground.clips != NULL
+         && slider.foreground.image.image_ref != NULL,
+         "height sync preserves foreground clips and image");
+  char message2[8] = "44";
+  expect(slider_parse_sub_domain(&slider, stderr, property, message2),
+         "second slider background parse");
+  slider_calculate_bounds(&slider, 0, 0);
+  expect(slider.foreground.configured_height == 44
+         && slider.foreground.clips != NULL
+         && slider.foreground.image.image_ref != NULL,
+         "second height sync preserves foreground clips and image");
+  slider_destroy(&slider);
+}
+
+static void test_badge_string_shows(void) {
+  struct badge badge = { 0 };
+  badge_init(&badge);
+  expect(!badge.drawing, "fresh badge starts hidden");
+
+  char message[4] = "X";
+  struct token property = { (char*)PROPERTY_STRING, strlen(PROPERTY_STRING) };
+  badge_parse_sub_domain(&badge, stderr, property, message);
+  expect(badge.drawing && badge.string && strcmp(badge.string, "X") == 0,
+         "badge.string shows the badge");
+  badge_destroy(&badge);
+}
+
+static void test_slider_background_animated_mirror(void) {
+  struct slider slider = { 0 };
+  slider_init(&slider);
+
+  char property_text[] = "background.height";
+  struct token property = { property_text, strlen(property_text) };
+  char message[8] = "44";
+  g_bar_manager.animator.duration = 100;
+  slider_parse_sub_domain(&slider, stderr, property, message);
+  g_bar_manager.animator.duration = 0;
+  expect(slider.background.configured_height != 44
+         && slider.foreground.configured_height != 44,
+         "animated background height is scheduled, not yet applied");
+
+  // Simulate the animator applying the final frame.
+  animator_cancel(&g_bar_manager.animator, &slider.background,
+                  (animator_function*)background_set_height);
+  slider_calculate_bounds(&slider, 0, 0);
+  expect(slider.background.configured_height == 44
+         && slider.foreground.configured_height == 44,
+         "animated background height converges foreground at layout");
+  slider_destroy(&slider);
 }
 
 int main(void) {
@@ -788,10 +911,15 @@ int main(void) {
   test_markup_leading_spaces_after_invalid_utf8();
   test_image_empty_load_clears();
   test_badge_padding_saturation();
+  test_badge_string_shows();
   test_ring_line_width_parse();
   test_slider_knob_font_refresh();
   test_text_copy_scalars();
   test_serialize_font_state();
+  test_token_to_int64();
+  test_image_corner_radius_parse();
+  test_slider_background_mirror_twice();
+  test_slider_background_animated_mirror();
 
   printf("plain=%.2f markup=%.2f %s\n", plain_width, markup_width,
          failures ? "FAIL" : "PASS markup");
