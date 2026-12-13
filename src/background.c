@@ -496,72 +496,28 @@ static bool background_gradient_parse_angle(FILE* rsp, const char* property, cha
   return true;
 }
 
-struct background_subdomain_context {
-  struct background* background;
-  bool result;
-};
-
-static struct token background_subdomain_token(const char* property) {
-  return (struct token){ (char*)property, strlen(property) };
-}
-
-static bool background_subdomain_shadow(FILE* rsp, const char* property, char* message, void* context) {
-  struct background_subdomain_context* subdomain_context = context;
-  subdomain_context->result = shadow_parse_sub_domain(&subdomain_context->background->shadow,
-                                                      rsp,
-                                                      background_subdomain_token(property),
-                                                      message);
-  return true;
-}
-
-static bool background_subdomain_image(FILE* rsp, const char* property, char* message, void* context) {
-  struct background_subdomain_context* subdomain_context = context;
-  subdomain_context->result = image_parse_sub_domain(&subdomain_context->background->image,
-                                                     rsp,
-                                                     background_subdomain_token(property),
-                                                     message);
-  return true;
-}
-
-static bool background_subdomain_color(FILE* rsp, const char* property, char* message, void* context) {
-  struct background_subdomain_context* subdomain_context = context;
-  subdomain_context->result = color_parse_sub_domain(&subdomain_context->background->color,
-                                                     rsp,
-                                                     background_subdomain_token(property),
-                                                     message);
-  return true;
-}
-
-static bool background_subdomain_border_color(FILE* rsp, const char* property, char* message, void* context) {
-  struct background_subdomain_context* subdomain_context = context;
-  subdomain_context->result = color_parse_sub_domain(&subdomain_context->background->border_color,
-                                                     rsp,
-                                                     background_subdomain_token(property),
-                                                     message);
-  return true;
-}
-
-static bool background_subdomain_gradient(FILE* rsp, const char* property, char* message, void* context) {
-  struct background_subdomain_context* subdomain_context = context;
-  struct background_gradient_context gradient_context = { subdomain_context->background, false };
+// The gradient subdomain has no single existing parser (its leaves set
+// individual fields), so it keeps a wrapper over the inner dispatch; the
+// other subdomains point straight at their parsers in the table below.
+static bool background_subdomain_gradient(void* component, FILE* rsp, struct token property, char* message) {
+  struct background* background = component;
+  struct background_gradient_context gradient_context = { background, false };
   const struct subdomain_entry gradient_table[] = {
     { PROPERTY_GRADIENT_COLOR_1, background_gradient_parse_color_1, &gradient_context },
     { PROPERTY_GRADIENT_COLOR_2, background_gradient_parse_color_2, &gradient_context },
     { PROPERTY_ANGLE,            background_gradient_parse_angle,   &gradient_context },
   };
-  if (!dispatch_subdomain(rsp, property, message, gradient_table, array_count(gradient_table))) {
+  if (!dispatch_subdomain(rsp, property.text, message, gradient_table, array_count(gradient_table))) {
     // HEAD parity: name only, up to the first '.' (see gradient branch).
-    const char* dot = memchr(property, '.', strlen(property));
-    size_t name_length = dot ? (size_t)(dot - property) : strlen(property);
+    const char* dot = memchr(property.text, '.', property.length);
+    size_t name_length = dot ? (size_t)(dot - property.text) : property.length;
     respond(rsp,
             "[!] Background: Invalid gradient property '%.*s'\n",
             (int)name_length,
-            property);
-    subdomain_context->result = false;
-  } else {
-    subdomain_context->result = gradient_context.needs_refresh;
+            property.text);
+    return false;
   }
-  return true;
+  return gradient_context.needs_refresh;
 }
 
 bool background_parse_sub_domain(struct background* background, FILE* rsp, struct token property, char* message) {
@@ -652,26 +608,27 @@ bool background_parse_sub_domain(struct background* background, FILE* rsp, struc
   }
   else {
     // Dotted properties dispatch on the first segment without mutating the
-    // token: dispatch_subdomain splits at the first '.' and passes the
-    // remainder as the entry. A trailing dot (empty remainder) is not a
-    // dotted property and falls to the invalid-property error, exactly as
-    // the old get_key_value_pair key/value check treated it.
+    // token: the remainder becomes the entry token for the parser. A
+    // trailing dot (empty remainder) is not a dotted property and falls to
+    // the invalid-property error, exactly as the old get_key_value_pair
+    // key/value check treated it.
     char* dot = memchr(property.text, '.', property.length);
     if (dot && dot != property.text + property.length - 1) {
-      struct background_subdomain_context subdomain_context = { background, false };
-      const struct subdomain_entry subdomain_table[] = {
-        { SUB_DOMAIN_SHADOW,       background_subdomain_shadow,       &subdomain_context },
-        { SUB_DOMAIN_IMAGE,        background_subdomain_image,        &subdomain_context },
-        { SUB_DOMAIN_COLOR,        background_subdomain_color,        &subdomain_context },
-        { SUB_DOMAIN_BORDER_COLOR, background_subdomain_border_color, &subdomain_context },
-        { SUB_DOMAIN_GRADIENT,     background_subdomain_gradient,     &subdomain_context },
+      const struct subdomain_parser_entry subdomain_table[] = {
+        { SUB_DOMAIN_SHADOW,       (subdomain_parser)shadow_parse_sub_domain, &background->shadow },
+        { SUB_DOMAIN_IMAGE,        (subdomain_parser)image_parse_sub_domain,  &background->image },
+        { SUB_DOMAIN_COLOR,        (subdomain_parser)color_parse_sub_domain,  &background->color },
+        { SUB_DOMAIN_BORDER_COLOR, (subdomain_parser)color_parse_sub_domain,  &background->border_color },
+        { SUB_DOMAIN_GRADIENT,     background_subdomain_gradient,             background },
       };
-      if (dispatch_subdomain(rsp,
-                             property.text,
-                             message,
-                             subdomain_table,
-                             array_count(subdomain_table))) {
-        return subdomain_context.result;
+      bool result = false;
+      if (dispatch_subdomain_parsers(rsp,
+                                     property.text,
+                                     message,
+                                     subdomain_table,
+                                     array_count(subdomain_table),
+                                     &result)) {
+        return result;
       }
       respond(rsp,
               "[!] Background: Invalid subdomain '%.*s'\n",

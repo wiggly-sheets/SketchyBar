@@ -154,7 +154,8 @@ bool graph_parse_sub_domain(struct graph* graph, FILE* rsp, struct token propert
   } else if (token_equals(property, PROPERTY_LINE_WIDTH)) {
     struct token token = get_token(&message);
     float line_width = token_to_float(token);
-    if (!float_is_finite(line_width)) {
+    // Zero is a hairline and stays valid; negative widths are not.
+    if (!float_is_finite(line_width) || line_width < 0.f) {
       respond(rsp, "[!] Graph: Invalid line_width '%s'\n", token.text);
       return false;
     }

@@ -563,7 +563,9 @@ static uint32_t bar_item_get_content_length(struct bar_item* bar_item) {
                  + (bar_item->has_ring   ? (int64_t)ring_get_length(&bar_item->ring) : 0)
                  + (bar_item->has_slider ? (int64_t)slider_get_length(&bar_item->slider) : 0)
                  + (bar_item->has_alias  ? (int64_t)alias_get_length(&bar_item->alias) : 0)
-                 + (int64_t)shapes_get_length(&bar_item->shapes);
+                 // Brackets never draw shapes, so they never claim length either.
+                 + (bar_item->type != BAR_COMPONENT_GROUP
+                    ? (int64_t)shapes_get_length(&bar_item->shapes) : 0);
 
   if (length < 0) length = 0;
   return length > UINT32_MAX ? UINT32_MAX : (uint32_t)length;
@@ -601,8 +603,13 @@ uint32_t bar_item_get_height(struct bar_item* bar_item) {
                             ? image_get_size(&bar_item->background.image).height
                             : 0;
 
-    background_height = max(image_height,
-                            bar_item->background.bounds.size.height);
+    // Derived bounds.height is layout output, not configuration
+    // (background.h): only the configured override counts here, so a
+    // height change applies at once instead of lagging one layout pass.
+    uint32_t configured_height = bar_item->background.overrides_height
+                                 ? background_configured_height(&bar_item->background)
+                                 : 0;
+    background_height = max(image_height, configured_height);
   }
 
   return max(item_height, background_height);
@@ -728,6 +735,10 @@ uint32_t bar_item_calculate_bounds_with_override(struct bar_item* bar_item, CGFl
   uint32_t content_x = (uint32_t)clamp(x, (CGFloat)0, (CGFloat)UINT32_MAX);
   uint32_t content_y = (uint32_t)clamp(y, (CGFloat)0, (CGFloat)UINT32_MAX);
   uint32_t bar_height_u = (uint32_t)clamp(bar_height, (CGFloat)0, (CGFloat)UINT32_MAX);
+  // content_y + y_offset in uint32 would wrap when the offset is negative
+  // and larger than content_y; clamp the int64 sum once for all callers.
+  uint32_t content_y_offset = (uint32_t)clamp((int64_t)content_y + bar_item->y_offset,
+                                             (int64_t)0, (int64_t)UINT32_MAX);
 
   // An override >= 0 acts as has_const_width with this width for this call
   // only; the item's own fields are never modified.
@@ -745,7 +756,8 @@ uint32_t bar_item_calculate_bounds_with_override(struct bar_item* bar_item, CGFl
   uint32_t icon_position = content_x;
   uint32_t label_position = icon_position + text_get_length(&bar_item->icon,
                                                             false           )
-                                               + shapes_get_length(&bar_item->shapes);
+                                               + (bar_item->type != BAR_COMPONENT_GROUP
+                                                  ? shapes_get_length(&bar_item->shapes) : 0);
 
   uint32_t sandwich_position = label_position;
   if (bar_item->has_graph) {
@@ -761,20 +773,20 @@ uint32_t bar_item_calculate_bounds_with_override(struct bar_item* bar_item, CGFl
 
   text_calculate_bounds(&bar_item->icon,
                         icon_position,
-                        content_y + bar_item->y_offset);
+                        content_y_offset);
 
   text_calculate_bounds(&bar_item->label,
                         label_position,
-                        content_y + bar_item->y_offset);
+                        content_y_offset);
 
-  if (bar_item->shapes.count) {
+  if (bar_item->shapes.count && bar_item->type != BAR_COMPONENT_GROUP) {
     uint32_t content_right = label_position
                              + text_get_length(&bar_item->label, false);
     shapes_calculate_bounds(&bar_item->shapes,
                             content_x,
                             icon_position + text_get_length(&bar_item->icon, false),
                             content_right,
-                            content_y + bar_item->y_offset,
+                            content_y_offset,
                             bar_item_get_content_length(bar_item),
                             bar_height_u                           );
   }
@@ -782,18 +794,18 @@ uint32_t bar_item_calculate_bounds_with_override(struct bar_item* bar_item, CGFl
   if (bar_item->has_alias)
     alias_calculate_bounds(&bar_item->alias,
                            sandwich_position,
-                           content_y + bar_item->y_offset);
+                           content_y_offset);
 
   if (bar_item->has_slider)
     slider_calculate_bounds(&bar_item->slider,
                             sandwich_position,
-                            content_y + bar_item->y_offset);
+                            content_y_offset);
 
 
   if (bar_item->has_ring)
     ring_calculate_bounds(&bar_item->ring,
                           sandwich_position,
-                          content_y + bar_item->y_offset);
+                          content_y_offset);
   if (bar_item->has_graph) {
     // Same policy as the background branch below: never read the derived
     // bounds.height back as configuration. For non-override items the outer
@@ -813,7 +825,7 @@ uint32_t bar_item_calculate_bounds_with_override(struct bar_item* bar_item, CGFl
 
     graph_calculate_bounds(&bar_item->graph,
                            sandwich_position,
-                           content_y + bar_item->y_offset,
+                           content_y_offset,
                            height                         );
   }
 
@@ -828,7 +840,7 @@ uint32_t bar_item_calculate_bounds_with_override(struct bar_item* bar_item, CGFl
 
     background_calculate_bounds(&bar_item->background,
                                 x,
-                                content_y + bar_item->y_offset,
+                                content_y_offset,
                                 bar_item_length,
                                 height                         );
   }
@@ -1065,7 +1077,8 @@ void bar_item_inherit_from_item(struct bar_item* bar_item, struct bar_item* ance
   slider_copy(&bar_item->slider, &ancestor->slider);
   ring_copy(&bar_item->ring, &ancestor->ring);
 
-  shapes_copy(&bar_item->shapes, &ancestor->shapes);
+  if (ancestor->type != BAR_COMPONENT_GROUP)
+    shapes_copy(&bar_item->shapes, &ancestor->shapes);
 
   if (ancestor->script)
     bar_item_set_script(bar_item, string_copy(ancestor->script));
@@ -1349,6 +1362,8 @@ void bar_item_reset_default(void) {
                       &g_bar_manager.default_item);
   bar_item_release_owned(&g_bar_manager.default_item, false, false);
   bar_item_init(&g_bar_manager.default_item, NULL);
+  // bar_item_init nulls the name; startup named the default "defaults".
+  bar_item_set_name(&g_bar_manager.default_item, string_copy("defaults"));
 }
 
 void bar_item_parse_set_message(struct bar_item* bar_item, char* message, FILE* rsp) {
@@ -1456,6 +1471,14 @@ void bar_item_parse_set_message(struct bar_item* bar_item, char* message, FILE* 
     struct token position = get_token(&message);
     struct key_value_pair key_value_pair = get_key_value_pair(position.text,
                                                               '.'           );
+
+    // Bare popup (no host after the dot) would orphan the item:
+    // reject before set_position removes the old membership.
+    if (position.text[0] == SLOT_POPUP
+        && !(key_value_pair.key && key_value_pair.value)) {
+      respond(rsp, "[!] Item Position (%s): Invalid position '%s'\n", bar_item->name, position.text);
+      return;
+    }
 
     if (key_value_pair.key && key_value_pair.value
         && key_value_pair.key[0] == SLOT_POPUP) {

@@ -28,6 +28,14 @@ version_major = $(word 1,$(subst ., ,$(version_core)))
 version_minor = $(word 2,$(subst ., ,$(version_core)))
 version_patch = $(word 3,$(subst ., ,$(version_core)))
 VERSION_DEFS  = $(if $(VERSION),-DMAJOR=$(version_major) -DMINOR=$(version_minor) -DPATCH=$(version_patch))
+VERSION_PATTERN = ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-.*)?$$
+# Validate whenever VERSION is set, not only in release targets, so a plain
+# build fails here instead of inside the compiler on -DMINOR=08 style input.
+ifneq ($(VERSION),)
+ifneq ($(shell printf %s '$(VERSION)' | grep -Eq '$(VERSION_PATTERN)' && echo ok),ok)
+$(error malformed VERSION '$(VERSION)', expected e.g. VERSION=1.2.3)
+endif
+endif
 
 .DEFAULT_GOAL := help
 
@@ -63,10 +71,18 @@ _require_version:
 		echo "error: $(MAKECMDGOALS) needs a version, for example: make $(MAKECMDGOALS) VERSION=1.2.3" >&2; \
 		exit 1; \
 	fi
+	@if ! [[ "$(VERSION)" =~ $(VERSION_PATTERN) ]]; then \
+		echo "error: malformed VERSION '$(VERSION)', expected e.g. VERSION=1.2.3" >&2; \
+		exit 1; \
+	fi
 
-all: clean universal
+all:
+	$(MAKE) clean
+	$(MAKE) universal
 
-build: clean universal
+build:
+	$(MAKE) clean
+	$(MAKE) universal
 
 leak: CFLAGS=-std=c99 -Wall -g
 leak: clean arm64

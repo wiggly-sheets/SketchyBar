@@ -234,6 +234,40 @@ void shapes_serialize(struct shape_list* list, char* indent, FILE* rsp) {
   }
 }
 
+static void shapes_unlink_created(struct shape_list* list, struct shape* shape) {
+  for (uint32_t i = 0; i < list->count; i++) {
+    if (list->shapes[i] != shape) continue;
+    memmove(&list->shapes[i],
+            &list->shapes[i + 1],
+            sizeof(struct shape*) * (list->count - i - 1));
+    list->count--;
+    break;
+  }
+  if (shape->name) free(shape->name);
+  free(shape);
+}
+
+static struct shape* shapes_find(struct shape_list* list, const char* name) {
+  for (uint32_t i = 0; i < list->count; i++) {
+    if (list->shapes[i]->name && strcmp(list->shapes[i]->name, name) == 0)
+      return list->shapes[i];
+  }
+  return NULL;
+}
+
+// Lookup-or-create for the parse branches: shapes_find decides existence
+// without creating, so an unknown property falls through to the invalid
+// branch below having created nothing.
+static struct shape* shapes_ensure(struct shape_list* list, const char* name, bool* created) {
+  struct shape* shape = shapes_find(list, name);
+  if (shape) {
+    *created = false;
+    return shape;
+  }
+  *created = true;
+  return shapes_get(list, name);
+}
+
 bool shapes_parse_sub_domain(struct shape_list* list,
                              FILE* rsp,
                              struct token entry,
@@ -244,95 +278,107 @@ bool shapes_parse_sub_domain(struct shape_list* list,
     return false;
   }
 
-  // Validate the property before shapes_get: it creates the named shape
-  // on miss, so an invalid property must not leave a new shape behind.
   struct token property = { pair.value, strlen(pair.value) };
-  bool known_property = token_equals(property, SHAPE_TYPE)
-                        || token_equals(property, PROPERTY_COLOR)
-                        || token_equals(property, PROPERTY_XOFFSET)
-                        || token_equals(property, PROPERTY_YOFFSET)
-                        || token_equals(property, PROPERTY_WIDTH)
-                        || token_equals(property, PROPERTY_HEIGHT)
-                        || token_equals(property, PROPERTY_CORNER_RADIUS)
-                        || token_equals(property, SHAPE_REPEAT)
-                        || token_equals(property, SHAPE_GAP)
-                        || token_equals(property, SHAPE_ANCHOR)
-                        || token_equals(property, PROPERTY_FLOW)
-                        || token_equals(property, PROPERTY_DRAWING);
-  if (!known_property) {
-    respond(rsp, "[!] Shapes: Invalid property '%s'\n", property.text);
-    return false;
-  }
-
-  struct shape* shape = shapes_get(list, pair.key);
+  struct shape* shape = NULL;
+  bool created = false;
 
   if (token_equals(property, SHAPE_TYPE)) {
+    shape = shapes_ensure(list, pair.key, &created);
     struct token token = get_token(&message);
     if (token_equals(token, ARGUMENT_ROUND_RECT)) shape->type = SHAPE_ROUND_RECT;
     else if (token_equals(token, ARGUMENT_LINE)) shape->type = SHAPE_LINE;
     else if (token_equals(token, ARGUMENT_CIRCLE)) shape->type = SHAPE_CIRCLE;
-    else shape->type = SHAPE_RECT;
+    else if (token_equals(token, ARGUMENT_RECT)) shape->type = SHAPE_RECT;
+    else {
+      respond(rsp, "[!] Shapes: Invalid type '%s'\n", token.text);
+      if (created) shapes_unlink_created(list, shape);
+      return false;
+    }
     return true;
   } else if (token_equals(property, PROPERTY_COLOR)) {
+    shape = shapes_ensure(list, pair.key, &created);
     struct token token = get_token(&message);
-    return color_set_hex(&shape->color, token_to_int(token));
+    // color_set_hex reports "changed", not validity (every uint32_t is a
+    // valid hex value), so strict-parse first: full consumption and range.
+    char* end = NULL;
+    unsigned long value = token.length > 0 ? strtoul(token.text, &end, 0) : 0;
+    if (token.length == 0 || end != token.text + token.length
+        || value > UINT32_MAX) {
+      respond(rsp, "[!] Shapes: Invalid color '%s'\n", token.text);
+      if (created) shapes_unlink_created(list, shape);
+      return false;
+    }
+    color_set_hex(&shape->color, (uint32_t)value);
+    return true;
   } else if (token_equals(property, PROPERTY_XOFFSET)) {
+    shape = shapes_ensure(list, pair.key, &created);
     struct token token = get_token(&message);
     shape->x = token_to_int(token);
     return true;
   } else if (token_equals(property, PROPERTY_YOFFSET)) {
+    shape = shapes_ensure(list, pair.key, &created);
     struct token token = get_token(&message);
     shape->y = token_to_int(token);
     return true;
   } else if (token_equals(property, PROPERTY_WIDTH)) {
+    shape = shapes_ensure(list, pair.key, &created);
     struct token token = get_token(&message);
     int width = token_to_int(token);
     // A negative width means "content width", which is unknowable while
     // measuring flow length; flow shapes must have a concrete width.
     if (shape->flow && width < 0) {
       respond(rsp, "[!] Shapes: Invalid width '%s' for flow shape\n", token.text);
+      if (created) shapes_unlink_created(list, shape);
       return false;
     }
     shape->width = width;
     return true;
   } else if (token_equals(property, PROPERTY_HEIGHT)) {
+    shape = shapes_ensure(list, pair.key, &created);
     struct token token = get_token(&message);
     shape->height = token_to_int(token);
     return true;
   } else if (token_equals(property, PROPERTY_CORNER_RADIUS)) {
+    shape = shapes_ensure(list, pair.key, &created);
     struct token token = get_token(&message);
     int radius = token_to_int(token);
     // radius is uint32_t: reject negatives like repeat above instead of
     // wrapping to a huge corner radius.
     if (radius < 0) {
       respond(rsp, "[!] Shapes: Invalid radius '%s'\n", token.text);
+      if (created) shapes_unlink_created(list, shape);
       return false;
     }
     shape->radius = radius;
     return true;
   } else if (token_equals(property, SHAPE_REPEAT)) {
+    shape = shapes_ensure(list, pair.key, &created);
     struct token token = get_token(&message);
     int repeat = token_to_int(token);
     // repeat is uint32_t: a negative token would wrap to a huge count and
     // hang the draw loop. Reject it like the invalid-property path above.
     if (repeat < 0 || repeat > SHAPE_REPEAT_MAX) {
       respond(rsp, "[!] Shapes: Invalid repeat '%s'\n", token.text);
+      if (created) shapes_unlink_created(list, shape);
       return false;
     }
     shape->repeat = repeat;
     return true;
   } else if (token_equals(property, SHAPE_GAP)) {
+    shape = shapes_ensure(list, pair.key, &created);
     struct token token = get_token(&message);
     int gap = token_to_int(token);
     // gap is uint32_t: reject negatives like repeat above instead of
     // wrapping to a huge stride.
     if (gap < 0 || gap > SHAPE_GAP_MAX) {
       respond(rsp, "[!] Shapes: Invalid gap '%s'\n", token.text);
+      if (created) shapes_unlink_created(list, shape);
       return false;
     }
     shape->gap = gap;
     return true;
   } else if (token_equals(property, SHAPE_ANCHOR)) {
+    shape = shapes_ensure(list, pair.key, &created);
     struct token token = get_token(&message);
     // Only l/i/e are meaningful and the serializer prints the anchor
     // unescaped; anything else already fell back to content-left in
@@ -342,22 +388,26 @@ bool shapes_parse_sub_domain(struct shape_list* list,
             && token.text[0] != 'i'
             && token.text[0] != 'e')) {
       respond(rsp, "[!] Shapes: Invalid anchor '%s'\n", token.text);
+      if (created) shapes_unlink_created(list, shape);
       return false;
     }
     shape->anchor = token.text[0];
     return true;
   } else if (token_equals(property, PROPERTY_FLOW)) {
+    shape = shapes_ensure(list, pair.key, &created);
     struct token token = get_token(&message);
     bool flow = evaluate_boolean_state(token, shape->flow);
     if (flow && shape->width < 0) {
       respond(rsp,
               "[!] Shapes: Invalid flow '%s': width must be non-negative\n",
               token.text);
+      if (created) shapes_unlink_created(list, shape);
       return false;
     }
     shape->flow = flow;
     return true;
   } else if (token_equals(property, PROPERTY_DRAWING)) {
+    shape = shapes_ensure(list, pair.key, &created);
     struct token token = get_token(&message);
     shape->drawing = evaluate_boolean_state(token, shape->drawing);
     return true;

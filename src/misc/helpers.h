@@ -2,6 +2,8 @@
 #include <CoreFoundation/CoreFoundation.h>
 #include <CoreGraphics/CoreGraphics.h>
 #include <ApplicationServices/ApplicationServices.h>
+#include <stdint.h>
+#include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <time.h>
@@ -197,6 +199,48 @@ static inline bool dispatch_subdomain(FILE* rsp,
   return false;
 }
 
+// Parser-table variant: handlers are the components' existing parse
+// functions (component, rsp, property token, message), so tables can point
+// straight at them with a void* component instead of identity wrappers.
+// Returns whether an entry matched; *result receives the parser's return
+// value, keeping "no match" distinct from "matched, nothing changed".
+// dispatch_subdomain above stays for callers whose handlers do not have
+// the parser signature.
+typedef bool (*subdomain_parser)(void* component, FILE* rsp, struct token property, char* message);
+
+struct subdomain_parser_entry {
+  const char* name;
+  subdomain_parser parser;
+  void* component;
+};
+
+static inline bool dispatch_subdomain_parsers(FILE* rsp,
+                                              const char* property,
+                                              char* message,
+                                              const struct subdomain_parser_entry* table,
+                                              size_t count,
+                                              bool* result) {
+  if (!property || !table || !result) return false;
+  const char* dot = strchr(property, '.');
+  size_t key_length = dot ? (size_t)(dot - property) : strlen(property);
+  const char* remainder = dot ? dot + 1 : "";
+  for (size_t i = 0; i < count; i++) {
+    if (!table[i].name || !table[i].parser) continue;
+    if (strlen(table[i].name) == key_length
+        && strncmp(table[i].name, property, key_length) == 0) {
+      struct token property_token = { (char*)remainder, strlen(remainder) };
+      *result = table[i].parser(table[i].component, rsp, property_token, message);
+      return true;
+    }
+  }
+  return false;
+}
+
+// Implemented in bar_property.c; declared here so both the defining TU
+// and message.c check the signatures against one declaration.
+bool handle_bar_display_property(FILE* rsp, struct token display_token);
+bool handle_bar_label_rotation_property(FILE* rsp, struct token token);
+
 static inline void pack_key_value_pair(char* cursor, struct key_value_pair* key_value_pair) {
   uint32_t key_len = strlen(key_value_pair->key);
   uint32_t val_len = key_value_pair->value ? strlen(key_value_pair->value) : 0;
@@ -313,6 +357,69 @@ static inline float token_to_float(struct token token) {
   buffer[token.length] = '\0';
   return strtof(buffer, NULL);
 }
+
+// Bit-level finiteness test for stored floats: isfinite may fold under
+// -ffast-math, and NaN passes every ordinary comparison.
+static inline bool float_is_finite(float value) {
+  uint32_t bits;
+  memcpy(&bits, &value, sizeof bits);
+  return (bits & 0x7fffffffu) < 0x7f800000u;
+}
+
+static inline bool token_to_int64(struct token token, int64_t* out) {
+  if (!token.text || token.length == 0) return false;
+
+  const char* text = token.text;
+  uint32_t length = token.length;
+  uint32_t i = 0;
+  bool negative = false;
+  if (text[i] == '-' || text[i] == '+') {
+    negative = text[i] == '-';
+    i++;
+    if (i >= length) return false;
+  }
+
+  uint32_t base = 10;
+  if (text[i] == '0' && i + 2 < length
+      && (text[i + 1] == 'x' || text[i + 1] == 'X')) {
+    char after = text[i + 2];
+    bool hex_digit = (after >= '0' && after <= '9')
+                     || (after >= 'a' && after <= 'f')
+                     || (after >= 'A' && after <= 'F');
+    if (hex_digit) {
+      base = 16;
+      i += 2;
+    }
+  } else if (text[i] == '0' && i + 1 < length) {
+    base = 8;
+  }
+
+  uint64_t limit = negative ? (uint64_t)INT64_MAX + 1u : (uint64_t)INT64_MAX;
+  uint64_t value = 0;
+  bool any_digit = false;
+  for (; i < length; i++) {
+    char c = text[i];
+    uint32_t digit;
+    if (c >= '0' && c <= '9') digit = (uint32_t)(c - '0');
+    else if (c >= 'a' && c <= 'z') digit = (uint32_t)(c - 'a' + 10);
+    else if (c >= 'A' && c <= 'Z') digit = (uint32_t)(c - 'A' + 10);
+    else return false;
+    if (digit >= base) return false;
+    if (value > (limit - digit) / base) return false;
+    value = value * base + digit;
+    any_digit = true;
+  }
+  if (!any_digit) return false;
+
+  if (negative) {
+    *out = value == (uint64_t)INT64_MAX + 1u ? INT64_MIN : -(int64_t)value;
+  } else {
+    *out = (int64_t)value;
+  }
+  return true;
+}
+
+
 
 static inline struct token get_token(char **message) {
   struct token token;
