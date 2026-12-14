@@ -2,7 +2,7 @@
 #include "event.h"
 #include "misc/helpers.h"
 
-uint32_t g_power_source = 0;
+static uint32_t g_power_source = 0;
 
 static void power_handler(void* context) {
   CFTypeRef info = IOPSCopyPowerSourcesInfo();
@@ -39,7 +39,7 @@ void forced_power_event(void) {
   power_handler(NULL);
 }
 
-void begin_receiving_power_events() {
+void begin_receiving_power_events(void) {
   /* Register once (mirrors begin_receiving_battery_events): a duplicate
      source would leak and fire the handler per registration. */
   static bool registered = false;
@@ -53,27 +53,24 @@ void begin_receiving_power_events() {
 
 /* Battery change notifications */
 
-/* Put escaped quotation marks around something */
-#define q(x) "\""x"\""
-
 /* Safely store a CFStringRef in a char[]. A missing key yields an empty
    string rather than NULL: keys such as battery health and transport type are
    absent in common states (AC only, not charging) and callers measure length. */
-static char *mkstring(CFStringRef s1) {
+static char *power_cfstring_or_empty(CFStringRef s1) {
   char *s2 = s1 ? cfstring_copy(s1) : NULL;
 
   if (! s2) s2 = calloc(1, 1);
 
-  return(s2);
+  return s2;
 }
 
 /* Store a CFNumberRef in a long. A missing key yields -1, never uninitialised. */
-static long mknumber(CFNumberRef n1) {
+static long power_cfnumber_or_unknown(CFNumberRef n1) {
   int n2 = -1;
 
   if (n1) CFNumberGetValue(n1, kCFNumberIntType, &n2);
 
-  return(n2);
+  return n2;
 }
 
 static void battery_handler(void *context) {
@@ -100,8 +97,8 @@ static void battery_handler(void *context) {
     {"source":"","health":"","percentage":100,"current":100,"max":100,
     "charging":false,"empty":-1,"full":-1,"transport":""}
 
-    Absent numeric keys (mknumber) yield -1, the unknown marker also used
-    for percentage when current/max are missing.
+    Absent numeric keys (power_cfnumber_or_unknown) yield -1, the unknown
+    marker also used for percentage when current/max are missing.
   */
   int length = 256;
   char *json;
@@ -119,34 +116,35 @@ static void battery_handler(void *context) {
   /* Loop through each power source */
   /* TODO: What if there is more than one power source? */
   for (CFIndex i = 0; i < CFArrayGetCount(sources); ++i) {
+    length = 256;
     /* Dictionary containing health, capacity, charging, and transport data */
     CFDictionaryRef cfDesc = IOPSGetPowerSourceDescription(info, CFArrayGetValueAtIndex(sources, i));
     if (! cfDesc) continue;
 
     /* Source */
-    source = mkstring(IOPSGetProvidingPowerSourceType(info));
+    source = power_cfstring_or_empty(IOPSGetProvidingPowerSourceType(info));
     length += strlen(source);
 
     /* Health */
-    health = mkstring(CFDictionaryGetValue(cfDesc, CFSTR(kIOPSBatteryHealthKey)));
+    health = power_cfstring_or_empty(CFDictionaryGetValue(cfDesc, CFSTR(kIOPSBatteryHealthKey)));
     length += strlen(health);
 
     /* Capacity (percentage reset per source: a source without capacity
        keys must not inherit the previous source's percentage) */
     percentage = -1;
-    current = mknumber(CFDictionaryGetValue(cfDesc, CFSTR(kIOPSCurrentCapacityKey)));
-    max = mknumber(CFDictionaryGetValue(cfDesc, CFSTR(kIOPSMaxCapacityKey)));
+    current = power_cfnumber_or_unknown(CFDictionaryGetValue(cfDesc, CFSTR(kIOPSCurrentCapacityKey)));
+    max = power_cfnumber_or_unknown(CFDictionaryGetValue(cfDesc, CFSTR(kIOPSMaxCapacityKey)));
 
     if ((current >= 0) && (max) && (max > 0)) {
       percentage = ((double)current / (double)max) * 100;
     }
 
     /* Time to full/empty */
-    full = mknumber(CFDictionaryGetValue(cfDesc, CFSTR(kIOPSTimeToFullChargeKey)));
-    empty = mknumber(CFDictionaryGetValue(cfDesc, CFSTR(kIOPSTimeToEmptyKey)));
+    full = power_cfnumber_or_unknown(CFDictionaryGetValue(cfDesc, CFSTR(kIOPSTimeToFullChargeKey)));
+    empty = power_cfnumber_or_unknown(CFDictionaryGetValue(cfDesc, CFSTR(kIOPSTimeToEmptyKey)));
 
     /* Transport */
-    transport = mkstring(CFDictionaryGetValue(cfDesc, CFSTR(kIOPSTransportTypeKey)));
+    transport = power_cfstring_or_empty(CFDictionaryGetValue(cfDesc, CFSTR(kIOPSTransportTypeKey)));
     length += strlen(transport);
 
     /* Charging */
@@ -157,15 +155,15 @@ static void battery_handler(void *context) {
     snprintf(json, length,
 	     /* source      health      percentage current max     charge  empty   full    transport */
              "{%s:\"%s\",%s:\"%s\",%s:%0.0f,%s:%d,%s:%d,%s:%s,%s:%d,%s:%d,%s:\"%s\"}",
-             q("source"), source,
-             q("health"), health,
-	     q("percentage"), percentage,
-	     q("current"), current,
-             q("max"), max,
-	     q("charging"), ((charging == kCFBooleanTrue) ? "true" : "false"),
-	     q("empty"), empty,
-	     q("full"), full,
-	     q("transport"), transport);
+             "\"source\"", source,
+             "\"health\"", health,
+	     "\"percentage\"", percentage,
+	     "\"current\"", current,
+             "\"max\"", max,
+	     "\"charging\"", ((charging == kCFBooleanTrue) ? "true" : "false"),
+	     "\"empty\"", empty,
+	     "\"full\"", full,
+	     "\"transport\"", transport);
     struct event event = {(void *)json, BATTERY_CHANGED};
     event_post(&event);
 
@@ -180,11 +178,11 @@ static void battery_handler(void *context) {
   CFRelease(sources);
 }
 
-void forced_battery_event() {
+void forced_battery_event(void) {
   battery_handler(NULL);
 }
 
-void begin_receiving_battery_events() {
+void begin_receiving_battery_events(void) {
   /* Register the run-loop source once: every subscription used to add
      another source and multiplied script runs per change. The immediate
      update below still fires on every call, so a newly subscribed item

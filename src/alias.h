@@ -7,7 +7,6 @@
 #define MENUBAR_LAYER 0x19
 
 struct alias {
-  bool permission;
   uint32_t update_frequency;
   uint32_t counter;
 
@@ -35,6 +34,7 @@ void alias_calculate_bounds(struct alias* alias, uint32_t x, uint32_t y);
 void alias_draw(struct alias* alias, CGContextRef context);
 bool alias_update(struct alias* alias, bool forced);
 bool alias_click(struct alias* alias);
+void alias_clear_pointers(struct alias* alias);
 void alias_destroy(struct alias* alias);
 
 void print_all_menu_items(FILE* rsp);

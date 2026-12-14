@@ -44,7 +44,6 @@ void shapes_init(struct shape_list* list);
 void shapes_destroy(struct shape_list* list);
 void shapes_copy(struct shape_list* list, struct shape_list* source);
 
-struct shape* shapes_get(struct shape_list* list, const char* name);
 uint32_t shapes_get_length(struct shape_list* list);
 
 void shapes_calculate_bounds(struct shape_list* list,

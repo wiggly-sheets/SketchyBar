@@ -5,13 +5,11 @@
 
 #define POWER_AC_KEY      CFSTR(kIOPMACPowerKey)
 #define POWER_BATTERY_KEY CFSTR(kIOPMBatteryPowerKey)
-#define POWER_UPS_KEY     CFSTR(kIOPMUPSPowerKey)
-
 #define POWER_AC 1
 #define POWER_BATTERY 2
 
 void forced_power_event(void);
-void begin_receiving_power_events();
+void begin_receiving_power_events(void);
 
-void forced_battery_event();
-void begin_receiving_battery_events();
+void forced_battery_event(void);
+void begin_receiving_battery_events(void);

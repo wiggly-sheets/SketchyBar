@@ -19,7 +19,6 @@
 #define BAR_COMPONENT_ALIAS  'a'
 #define BAR_COMPONENT_GROUP  'b'
 #define BAR_COMPONENT_SLIDER 't'
-#define BAR_PLUGIN           'p'
 
 struct bar_item {
   char type;
@@ -30,7 +29,6 @@ struct bar_item {
   bool needs_update;
   bool updates;
   bool updates_only_when_shown;
-  bool lazy;
   bool selected;
   bool mouse_over;
   bool ignore_association;
@@ -51,12 +49,13 @@ struct bar_item {
   uint32_t associated_bar;
   uint32_t associated_display;
   uint32_t associated_space;
+  uint32_t config;
   uint32_t update_frequency;
 
   char* script;
   char* click_script;
   char* tooltip;
-  struct signal_args signal_args;
+  struct env_vars signal_env_vars;
   
   // The position in the bar: l,r,c
   enum item_slot position;
@@ -108,7 +107,7 @@ struct bar_item {
   mach_port_t event_port;
 };
 
-struct bar_item* bar_item_create();
+struct bar_item* bar_item_create(void);
 void bar_item_inherit_from_item(struct bar_item* bar_item, struct bar_item* ancestor);
 void bar_item_init(struct bar_item* bar_item, struct bar_item* default_item);
 void bar_item_serialize(struct bar_item* bar_item, FILE* rsp);
@@ -116,17 +115,14 @@ void bar_item_destroy(struct bar_item* bar_item, bool free_memory);
 
 bool bar_item_is_shown(struct bar_item* bar_item);
 void bar_item_needs_update(struct bar_item* bar_item);
-bool bar_item_update(struct bar_item* bar_item, char* sender, bool forced, struct env_vars* env_vars);
+void bar_item_update(struct bar_item* bar_item, char* sender, bool forced, struct env_vars* env_vars);
 
 void bar_item_on_click(struct bar_item* bar_item, uint32_t type, uint32_t mouse_button_code, uint32_t modifier, CGPoint point);
 void bar_item_on_scroll(struct bar_item* bar_item, int scroll_delta, uint32_t modifier);
 void bar_item_on_drag(struct bar_item* bar_item, CGPoint point);
 void bar_item_mouse_entered(struct bar_item* bar_item, struct window* window);
 void bar_item_mouse_exited(struct bar_item* bar_item);
-void bar_item_cancel_drag(struct bar_item* bar_item);
 
-void bar_item_append_associated_space(struct bar_item* bar_item, uint32_t bit);
-void bar_item_append_associated_display(struct bar_item* bar_item, uint32_t bit);
 void bar_item_append_associated_bar(struct bar_item* bar_item, uint32_t adid);
 void bar_item_remove_associated_bar(struct bar_item* bar_item, uint32_t adid);
 void bar_item_reset_associated_bar(struct bar_item* bar_item);
@@ -141,22 +137,21 @@ uint32_t bar_item_get_height(struct bar_item* bar_item);
 void bar_item_side_extents(struct bar_item* bar_item, bool rotated,
                            int64_t* along, int64_t* cross);
 
-struct window* bar_item_get_window(struct bar_item* bar_item, uint32_t adid);
-struct window* bar_item_peek_window(struct bar_item* bar_item, uint32_t adid);
-uint32_t bar_item_get_window_adid(struct bar_item* bar_item,
+struct window* bar_item_get_window(struct bar_item* bar_item, uint32_t slot);
+struct window* bar_item_peek_window(struct bar_item* bar_item, uint32_t slot);
+uint32_t bar_item_get_window_slot(struct bar_item* bar_item,
                                   struct window* window);
-void bar_item_remove_window(struct bar_item* bar_item, uint32_t adid);
+void bar_item_remove_window(struct bar_item* bar_item, uint32_t slot);
 
 CGPoint bar_item_calculate_shadow_offsets(struct bar_item* bar_item);
 uint32_t bar_item_calculate_bounds(struct bar_item* bar_item, CGFloat bar_height, CGFloat x, CGFloat y);
 uint32_t bar_item_calculate_bounds_with_override(struct bar_item* bar_item, CGFloat bar_height, CGFloat x, CGFloat y, CGFloat custom_width_override);
-void* draw_item_proc(void* context);
 void bar_item_draw(struct bar_item* bar_item, CGContextRef context);
 bool bar_item_clip_needs_update_for_bar(struct bar_item* bar_item, struct bar* bar);
 void bar_item_clip_bar(struct bar_item* bar_item, CGFloat dx, CGFloat dy, struct bar* bar);
 bool bar_item_clips_bar(struct bar_item* bar_item, struct bar* bar);
 
-void bar_item_change_space(struct bar_item* bar_item, uint64_t dsid, uint32_t adid);
+void bar_item_change_space(struct bar_item* bar_item, uint64_t dsid, uint32_t slot);
 
 void bar_item_parse_set_message(struct bar_item* bar_item, char* message, FILE* rsp);
 void bar_item_reset_default(void);

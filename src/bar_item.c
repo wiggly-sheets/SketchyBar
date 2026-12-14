@@ -8,7 +8,7 @@
 #include "app_windows.h"
 #include "window.h"
 
-struct bar_item* bar_item_create() {
+struct bar_item* bar_item_create(void) {
   struct bar_item* bar_item = malloc(sizeof(struct bar_item));
   memset(bar_item, 0, sizeof(struct bar_item));
   return bar_item;
@@ -16,7 +16,6 @@ struct bar_item* bar_item_create() {
 
 void bar_item_init(struct bar_item* bar_item, struct bar_item* default_item) {
   bar_item->needs_update = true;
-  bar_item->lazy = true;
   bar_item->drawing = true;
   bar_item->updates = true;
   bar_item->updates_only_when_shown = false;
@@ -60,7 +59,7 @@ void bar_item_init(struct bar_item* bar_item, struct bar_item* default_item) {
   text_init(&bar_item->icon);
   text_init(&bar_item->label);
   background_init(&bar_item->background);
-  env_vars_init(&bar_item->signal_args.env_vars);
+  env_vars_init(&bar_item->signal_env_vars);
   popup_init(&bar_item->popup, bar_item);
   shapes_init(&bar_item->shapes);
   graph_init(&bar_item->graph);
@@ -69,22 +68,23 @@ void bar_item_init(struct bar_item* bar_item, struct bar_item* default_item) {
   ring_init(&bar_item->ring);
   
   if (default_item) bar_item_inherit_from_item(bar_item, default_item);
+  bar_item->config = 0; // create_item stamps active config after init
 }
 
-void bar_item_append_associated_space(struct bar_item* bar_item, uint32_t bit) {
+static void bar_item_append_associated_space(struct bar_item* bar_item, uint32_t bit) {
   if (bar_item->associated_space & bit) return;
   bar_item->associated_space |= bit;
   if (bar_item->type == BAR_COMPONENT_SPACE) {
     bar_item->associated_space = bit;
     char sid_str[32];
     snprintf(sid_str, 32, "%u", get_set_bit_position(bit));
-    env_vars_set(&bar_item->signal_args.env_vars,
+    env_vars_set(&bar_item->signal_env_vars,
                  string_copy("SID"),
                  string_copy(sid_str)            );
   }
 }
 
-void bar_item_append_associated_display(struct bar_item* bar_item, uint32_t bit) {
+static void bar_item_append_associated_display(struct bar_item* bar_item, uint32_t bit) {
   if (bar_item->associated_display & bit) return;
   bar_item->associated_display |= bit;
   if (bar_item->type == BAR_COMPONENT_SPACE) {
@@ -92,7 +92,7 @@ void bar_item_append_associated_display(struct bar_item* bar_item, uint32_t bit)
     bar_item->associated_display = bit;
     char did_str[32];
     snprintf(did_str, 32, "%u", get_set_bit_position(bit));
-    env_vars_set(&bar_item->signal_args.env_vars,
+    env_vars_set(&bar_item->signal_env_vars,
                  string_copy("DID"),
                  string_copy(did_str)            );
   }
@@ -123,7 +123,7 @@ void bar_item_reset_associated_bar(struct bar_item* bar_item) {
   bar_item->associated_bar = 0;
 }
 
-bool bar_item_update(struct bar_item* bar_item, char* sender, bool forced, struct env_vars* env_vars) {
+void bar_item_update(struct bar_item* bar_item, char* sender, bool forced, struct env_vars* env_vars) {
   bool is_shown = bar_item_is_shown(bar_item);
   if (is_shown && bar_item->scroll_texts && (bar_item->counter % 15 == 0)) {
     text_animate_scroll(&bar_item->icon);
@@ -138,7 +138,7 @@ bool bar_item_update(struct bar_item* bar_item, char* sender, bool forced, struc
 
   if ((!bar_item->updates || (bar_item->update_frequency == 0 && !sender))
       && !forced                                                          ) {
-    return false;
+    return;
   }
 
   bool scheduled_update_needed = bar_item->update_frequency
@@ -154,13 +154,9 @@ bool bar_item_update(struct bar_item* bar_item, char* sender, bool forced, struc
     if ((bar_item->script && strlen(bar_item->script) > 0)
          || bar_item->event_port                          ) {
       if (!env_vars)
-        env_vars = &bar_item->signal_args.env_vars;
+        env_vars = &bar_item->signal_env_vars;
       else {
-        for (int i = 0; i < bar_item->signal_args.env_vars.count; i++) {
-          env_vars_set(env_vars,
-                       string_copy(bar_item->signal_args.env_vars.vars[i]->key),
-                       string_copy(bar_item->signal_args.env_vars.vars[i]->value));
-        }
+        env_vars_copy(env_vars, &bar_item->signal_env_vars);
         env_vars_set(env_vars,
                      string_copy("NAME"),
                      string_copy(bar_item->name));
@@ -187,23 +183,21 @@ bool bar_item_update(struct bar_item* bar_item, char* sender, bool forced, struc
       free(message);
     }
   }
-
-  return false;
 }
 
 void bar_item_needs_update(struct bar_item* bar_item) {
   bar_item->needs_update = true;
 }
 
-void bar_item_cancel_drag(struct bar_item* bar_item) {
+static void bar_item_cancel_drag(struct bar_item* bar_item) {
   if (bar_item->has_slider) {
     char perc_str[8];
     snprintf(perc_str, 8, "%d", bar_item->slider.percentage);
-    env_vars_set(&bar_item->signal_args.env_vars,
+    env_vars_set(&bar_item->signal_env_vars,
                  string_copy("PERCENTAGE"),
                  string_copy(perc_str)           );
 
-    slider_cancel_drag(&bar_item->slider);
+    bar_item->slider.is_dragged = false;
   }
 }
 
@@ -265,11 +259,7 @@ void bar_item_on_click(struct bar_item* bar_item, uint32_t type, uint32_t mouse_
   }
 
   if (has_click_script) {
-    for (int i = 0; i < bar_item->signal_args.env_vars.count; i++) {
-      env_vars_set(&env_vars,
-                   string_copy(bar_item->signal_args.env_vars.vars[i]->key),
-                   string_copy(bar_item->signal_args.env_vars.vars[i]->value));
-    }
+    env_vars_copy(&env_vars, &bar_item->signal_env_vars);
 
     fork_exec(bar_item->click_script, &env_vars);
   }
@@ -329,7 +319,7 @@ void bar_item_mouse_entered(struct bar_item* bar_item, struct window* window) {
   if (window && g_bar_manager.tooltip.host != bar_item) {
     CGRect anchor = window->frame;
     anchor.origin = window->origin;
-    tooltip_show(&g_bar_manager.tooltip, bar_item, anchor);
+    tooltip_show(&g_bar_manager.tooltip, bar_item, anchor, bar_item_get_window_slot(bar_item, window));
   }
 }
 
@@ -352,34 +342,27 @@ static bool bar_item_set_drawing(struct bar_item* bar_item, bool state) {
 // resolve_path may return NULL (allocation failure) and takes ownership of
 // the input: resolve first and only then replace the old pointer, so a
 // failure keeps the previous script instead of leaving a dangling one.
-static void bar_item_set_script(struct bar_item* bar_item, char* script) {
+static void bar_item_set_script_path(char** slot, char* script) {
   if (!script) return;
 
   char* path = resolve_path(script);
   if (!path) return;
 
-  if (bar_item->script && strcmp(bar_item->script, path) == 0) {
+  if (*slot && strcmp(*slot, path) == 0) {
     free(path);
     return;
   }
 
-  if (bar_item->script) free(bar_item->script);
-  bar_item->script = path;
+  if (*slot) free(*slot);
+  *slot = path;
+}
+
+static void bar_item_set_script(struct bar_item* bar_item, char* script) {
+  bar_item_set_script_path(&bar_item->script, script);
 }
 
 static void bar_item_set_click_script(struct bar_item* bar_item, char* script) {
-  if (!script) return;
-
-  char* path = resolve_path(script);
-  if (!path) return;
-
-  if (bar_item->click_script && strcmp(bar_item->click_script, path) == 0) {
-    free(path);
-    return;
-  }
-
-  if (bar_item->click_script) free(bar_item->click_script);
-  bar_item->click_script = path;
+  bar_item_set_script_path(&bar_item->click_script, script);
 }
 
 static bool bar_item_set_tooltip(struct bar_item* bar_item, char* tooltip) {
@@ -449,7 +432,7 @@ bool bar_item_set_name(struct bar_item* bar_item, char* name) {
 
   if (name != bar_item->name && bar_item->name) free(bar_item->name);
   bar_item->name = name;
-  env_vars_set(&bar_item->signal_args.env_vars,
+  env_vars_set(&bar_item->signal_env_vars,
                string_copy("NAME"),
                string_copy(name)               );
   return true;
@@ -484,15 +467,15 @@ bool bar_item_set_type(struct bar_item* bar_item, char* type) {
     bar_item->update_mask |= UPDATE_SPACE_CHANGE;
     bar_item->updates = false;
     bar_item->updates_only_when_shown = false;
-    env_vars_set(&bar_item->signal_args.env_vars,
+    env_vars_set(&bar_item->signal_env_vars,
                  string_copy("SELECTED"),
                  string_copy("false")            );
 
-    env_vars_set(&bar_item->signal_args.env_vars,
+    env_vars_set(&bar_item->signal_env_vars,
                  string_copy("SID"),
                  string_copy("0")                );
 
-    env_vars_set(&bar_item->signal_args.env_vars,
+    env_vars_set(&bar_item->signal_env_vars,
                  string_copy("DID"),
                  string_copy("0")                );
   }
@@ -626,25 +609,25 @@ void bar_item_side_extents(struct bar_item* bar_item, bool rotated,
   *cross = rotated ? height : length;
 }
 
-struct window* bar_item_peek_window(struct bar_item* bar_item, uint32_t adid) {
-  if (adid < 1 || !bar_item) return NULL;
-  if (bar_item->num_windows < adid) return NULL;
-  return bar_item->windows[adid - 1];
+struct window* bar_item_peek_window(struct bar_item* bar_item, uint32_t slot) {
+  if (slot < 1 || !bar_item) return NULL;
+  if (bar_item->num_windows < slot) return NULL;
+  return bar_item->windows[slot - 1];
 }
 
-struct window* bar_item_get_window(struct bar_item* bar_item, uint32_t adid) {
-  if (adid < 1 || !bar_item) return NULL;
-  if (bar_item->num_windows < adid) {
+struct window* bar_item_get_window(struct bar_item* bar_item, uint32_t slot) {
+  if (slot < 1 || !bar_item) return NULL;
+  if (bar_item->num_windows < slot) {
     bar_item->windows = (struct window**) realloc(bar_item->windows,
-                                                  sizeof(struct window*)*adid);
+                                                  sizeof(struct window*)*slot);
     memset(bar_item->windows + bar_item->num_windows,
            0,
-           sizeof(struct window*) * (adid - bar_item->num_windows));
+           sizeof(struct window*) * (slot - bar_item->num_windows));
 
-    bar_item->num_windows = adid;
+    bar_item->num_windows = slot;
   }
 
-  if (!bar_item->windows[adid - 1]) {
+  if (!bar_item->windows[slot - 1]) {
     struct window* window = window_create();
     window_open(window, (CGRect){{g_nirvana.x, g_nirvana.y}, {1, 1}});
     if (!bar_item->shadow) window_disable_shadow(window);
@@ -655,13 +638,13 @@ struct window* bar_item_get_window(struct bar_item* bar_item, uint32_t adid) {
     else
       g_bar_manager.needs_ordering = true;
 
-    bar_item->windows[adid - 1] = window;
+    bar_item->windows[slot - 1] = window;
   }
 
-  return bar_item->windows[adid - 1];
+  return bar_item->windows[slot - 1];
 }
 
-uint32_t bar_item_get_window_adid(struct bar_item* bar_item,
+uint32_t bar_item_get_window_slot(struct bar_item* bar_item,
                                   struct window* window) {
   if (!bar_item || !window) return 0;
 
@@ -672,11 +655,11 @@ uint32_t bar_item_get_window_adid(struct bar_item* bar_item,
   return 0;
 }
 
-void bar_item_remove_window(struct bar_item* bar_item, uint32_t adid) {
-  if (adid < 1) return;
-  if (bar_item->num_windows >= adid && bar_item->windows[adid - 1]) {
-    window_destroy(bar_item->windows[adid - 1]);
-    bar_item->windows[adid - 1] = NULL;
+void bar_item_remove_window(struct bar_item* bar_item, uint32_t slot) {
+  if (slot < 1) return;
+  if (bar_item->num_windows >= slot && bar_item->windows[slot - 1]) {
+    window_destroy(bar_item->windows[slot - 1]);
+    bar_item->windows[slot - 1] = NULL;
   }
 }
 
@@ -806,22 +789,23 @@ uint32_t bar_item_calculate_bounds_with_override(struct bar_item* bar_item, CGFl
     ring_calculate_bounds(&bar_item->ring,
                           sandwich_position,
                           content_y_offset);
+  // bounds.height is derived (layout overwrites it), never read back as
+  // configuration: the configured override lives in configured_height
+  // and is read only while the background is enabled (the base code
+  // mirrored it into bounds only on that path); a disabled background
+  // keeps the bar canvas minus the global border. bar_manager.c and
+  // popup.c write other backgrounds' bounds directly, so they never
+  // reach this path.
+  uint32_t outer_height = bar_item->background.enabled && bar_item->background.overrides_height
+                          ? background_configured_height(&bar_item->background)
+                          : bar_item_saturating_sub_border(bar_height_u,
+                                                           g_bar_manager.configs[bar_item->config].background.border_width);
+
   if (bar_item->has_graph) {
-    // Same policy as the background branch below: never read the derived
-    // bounds.height back as configuration. For non-override items the outer
-    // height is the bar canvas (exactly what layout stored in bounds), so
-    // only the stale-bounds read disappears. The configured override is
-    // read only while the background is enabled, matching the base code
-    // (which mirrored it into bounds only on that path); a disabled
-    // background keeps the bar-canvas height as before.
     uint32_t height = bar_item->background.enabled
-                      && bar_item->background.overrides_height
-                      ? background_configured_height(&bar_item->background)
-                      : bar_item_saturating_sub_border(bar_height_u,
-                                                       g_bar_manager.background.border_width);
-    if (bar_item->background.enabled)
-      height = bar_item_saturating_sub_border(height,
-                                              bar_item->background.border_width);
+                      ? bar_item_saturating_sub_border(outer_height,
+                                                       bar_item->background.border_width)
+                      : outer_height;
 
     graph_calculate_bounds(&bar_item->graph,
                            sandwich_position,
@@ -830,19 +814,11 @@ uint32_t bar_item_calculate_bounds_with_override(struct bar_item* bar_item, CGFl
   }
 
   if (bar_item->background.enabled) {
-    // bounds.height is derived (layout overwrites it); the configured
-    // override lives in configured_height. bar_manager.c and popup.c write
-    // other backgrounds' bounds directly, so they never reach this branch.
-    uint32_t height = bar_item->background.overrides_height
-                      ? background_configured_height(&bar_item->background)
-                      : bar_item_saturating_sub_border(bar_height_u,
-                                                       g_bar_manager.background.border_width);
-
     background_calculate_bounds(&bar_item->background,
                                 x,
                                 content_y_offset,
                                 bar_item_length,
-                                height                         );
+                                outer_height                   );
   }
 
   return bar_item_length;
@@ -858,10 +834,10 @@ struct bg_clip_entry {
   struct text* host;
 };
 
-// Returns false without writing when full. Overflow is a programming
+// The entry is dropped without writing when full. Overflow is a programming
 // error (collector grew past caller capacity), so assert in debug builds;
 // the guard keeps release builds memory-safe.
-static bool bg_clip_entry_add(struct bg_clip_entry* entries,
+static void bg_clip_entry_add(struct bg_clip_entry* entries,
                               uint32_t capacity,
                               uint32_t* count,
                               struct background* background,
@@ -869,11 +845,10 @@ static bool bg_clip_entry_add(struct bg_clip_entry* entries,
                               struct text* host) {
   if (*count >= capacity) {
     assert(*count < capacity);
-    return false;
+    return;
   }
   entries[*count] = (struct bg_clip_entry){ background, badge, host };
   (*count)++;
-  return true;
 }
 
 // Every background that can own a clip for this item, collected once.
@@ -973,11 +948,11 @@ void bar_item_draw(struct bar_item* bar_item, CGContextRef context) {
   if (bar_item->label.drawing) badge_draw(&bar_item->label.badge, context);
 }
 
-void bar_item_change_space(struct bar_item* bar_item, uint64_t dsid, uint32_t adid) {
-  if (adid >= 1 && bar_item->num_windows >= adid && bar_item->windows[adid - 1]) {
-    window_send_to_space(bar_item->windows[adid - 1], dsid);
+void bar_item_change_space(struct bar_item* bar_item, uint64_t dsid, uint32_t slot) {
+  if (slot >= 1 && bar_item->num_windows >= slot && bar_item->windows[slot - 1]) {
+    window_send_to_space(bar_item->windows[slot - 1], dsid);
   }
-  popup_change_space(&bar_item->popup, dsid, adid);
+  popup_change_space(&bar_item->popup, dsid, slot);
 }
 
 static void bar_item_clear_pointers(struct bar_item* bar_item) {
@@ -987,23 +962,19 @@ static void bar_item_clear_pointers(struct bar_item* bar_item) {
   bar_item->tooltip = NULL;
   bar_item->group = NULL;
   bar_item->parent = NULL;
-  bar_item->signal_args.env_vars.vars = NULL;
-  bar_item->signal_args.env_vars.count = 0;
+  env_vars_init(&bar_item->signal_env_vars);
   bar_item->windows = NULL;
   bar_item->num_windows = 0;
-  bar_item->shapes.shapes = NULL;
-  bar_item->shapes.count = 0;
+  shapes_init(&bar_item->shapes);
   text_clear_pointers(&bar_item->icon);
   text_clear_pointers(&bar_item->label);
   background_clear_pointers(&bar_item->background);
+  graph_clear_pointers(&bar_item->graph);
   slider_clear_pointers(&bar_item->slider);
   ring_clear_pointers(&bar_item->ring);
   popup_clear_pointers(&bar_item->popup);
   bar_item->popup.host = bar_item;
-  bar_item->alias.name = NULL;
-  bar_item->alias.owner = NULL;
-  image_clear_pointers(&bar_item->alias.image);
-  window_init(&bar_item->alias.window);
+  alias_clear_pointers(&bar_item->alias);
 }
 
 // Releases everything this item owns on its own. This is the single
@@ -1019,9 +990,13 @@ static void bar_item_release_owned(struct bar_item* bar_item,
                                    bool destroy_popup) {
   if (!keep_strings) {
     if (bar_item->name) free(bar_item->name);
+    bar_item->name = NULL;
     if (bar_item->script) free(bar_item->script);
+    bar_item->script = NULL;
     if (bar_item->click_script) free(bar_item->click_script);
+    bar_item->click_script = NULL;
     if (bar_item->tooltip) free(bar_item->tooltip);
+    bar_item->tooltip = NULL;
   }
 
   text_destroy(&bar_item->icon);
@@ -1038,18 +1013,19 @@ static void bar_item_release_owned(struct bar_item* bar_item,
     group_remove_member(bar_item->group, bar_item);
   bar_item->group = NULL;
 
-  env_vars_destroy(&bar_item->signal_args.env_vars);
+  env_vars_destroy(&bar_item->signal_env_vars);
   if (destroy_popup)
     popup_destroy(&bar_item->popup);
   else
     background_destroy(&bar_item->popup.background);
   background_destroy(&bar_item->background);
 
-  for (int j = 1; j <= bar_item->num_windows; j++)
-    bar_item_remove_window(bar_item, j);
+  for (int slot = 1; slot <= bar_item->num_windows; slot++)
+    bar_item_remove_window(bar_item, slot);
   if (bar_item->windows) free(bar_item->windows);
   bar_item->windows = NULL;
   bar_item->num_windows = 0;
+  bar_item->parent = NULL;
 }
 
 void bar_item_inherit_from_item(struct bar_item* bar_item, struct bar_item* ancestor) {
@@ -1102,42 +1078,39 @@ void bar_item_inherit_from_item(struct bar_item* bar_item, struct bar_item* ance
     bar_item->alias.name = string_copy(ancestor->alias.name);
   if (ancestor->alias.owner)
     bar_item->alias.owner = string_copy(ancestor->alias.owner);
-  // image_copy owns the image_ref copy; image_copy_state adds path and
+  // image_copy_state owns the image_ref copy and adds path and
   // symbol_name (and data_ref) that the bare reference loses.
-  image_copy(&bar_item->alias.image,
-             ancestor->alias.image.image_ref);
   image_copy_state(&bar_item->alias.image, &ancestor->alias.image);
 
-  // background_copy reassigns every scalar field, drops the shared
-  // clips/image pointers memcpy left behind, and owns a fresh image copy.
-  // icon/label backgrounds are copied by their text_copy above; the item
-  // and popup backgrounds are copied here -- popup especially, whose
-  // pointers popup_clear_pointers never nulled (shared with ancestor and
-  // double-freed on destroy without this copy).
+  // background_copy reassigns every scalar field and owns a fresh image
+  // copy (image_copy_state), which pointer-nulling alone does not do, so
+  // it is still needed after popup_clear_pointers above. icon/label
+  // backgrounds are copied by their text_copy above; the item and popup
+  // backgrounds are copied here.
   background_copy(&bar_item->background, &ancestor->background);
   background_copy(&bar_item->popup.background, &ancestor->popup.background);
 
   // Generic env copy first (dest cleared by clear_pointers); the SPACE
   // special-case below then overwrites SELECTED/SID/DID as before.
-  env_vars_copy(&bar_item->signal_args.env_vars,
-                &ancestor->signal_args.env_vars);
+  env_vars_copy(&bar_item->signal_env_vars,
+                &ancestor->signal_env_vars);
 
   if (bar_item->type == BAR_COMPONENT_SPACE) {
-    env_vars_set(&bar_item->signal_args.env_vars,
+    env_vars_set(&bar_item->signal_env_vars,
                  string_copy("SELECTED"),
                  string_copy("false")            );
 
     // env_vars_get_value_for_key returns NULL when the key is absent and
     // string_copy dereferences its argument, so fall back to the defaults
     // bar_item_set_type installs ("0"/"0") instead of copying NULL.
-    char* sid = env_vars_get_value_for_key(&ancestor->signal_args.env_vars,
+    char* sid = env_vars_get_value_for_key(&ancestor->signal_env_vars,
                                            "SID");
-    char* did = env_vars_get_value_for_key(&ancestor->signal_args.env_vars,
+    char* did = env_vars_get_value_for_key(&ancestor->signal_env_vars,
                                            "DID");
-    env_vars_set(&bar_item->signal_args.env_vars,
+    env_vars_set(&bar_item->signal_env_vars,
                  string_copy("SID"),
                  string_copy(sid ? sid : "0")    );
-    env_vars_set(&bar_item->signal_args.env_vars,
+    env_vars_set(&bar_item->signal_env_vars,
                  string_copy("DID"),
                  string_copy(did ? did : "0")    );
   }
@@ -1340,7 +1313,7 @@ void bar_item_serialize(struct bar_item* bar_item, FILE* rsp) {
 
 // associated_space/associated_display tokens are raw bit positions, not
 // 1-based ids (consumers test them as (1 << sid) / (1 << did)), and 0 is
-// meaningful (bit 0). Accepts the same strtoul forms as HEAD (base 0), but
+// meaningful (bit 0). Accepts the same strtoul forms (base 0), but
 // rejects garbage, negative wrap, and positions > 31 instead of feeding
 // them to an unbounded shift; callers skip and report rejected tokens.
 static bool bar_item_token_to_bit(const char* text, uint32_t* bit) {
@@ -1463,7 +1436,8 @@ void bar_item_parse_set_message(struct bar_item* bar_item, char* message, FILE* 
     if (g_bar_manager.tooltip.host == bar_item) {
       tooltip_show(&g_bar_manager.tooltip,
                    bar_item,
-                   g_bar_manager.tooltip.anchor);
+                   g_bar_manager.tooltip.anchor,
+                   g_bar_manager.tooltip.slot);
     }
   } else if (token_equals(property, PROPERTY_UPDATE_FREQ)) {
     bar_item->update_frequency = token_to_uint32t(get_token(&message));
@@ -1617,8 +1591,8 @@ void bar_item_parse_set_message(struct bar_item* bar_item, char* message, FILE* 
     bar_item->shadow = evaluate_boolean_state(get_token(&message),
                                               bar_item->shadow    );
     if (prev != bar_item->shadow) {
-      for (int i = 1; i <= bar_item->num_windows; i++) {
-        bar_item_remove_window(bar_item, i);
+      for (int slot = 1; slot <= bar_item->num_windows; slot++) {
+        bar_item_remove_window(bar_item, slot);
       }
       needs_refresh = true;
     }

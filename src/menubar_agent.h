@@ -11,6 +11,12 @@
 // window: every child of that window is one item, and the first element below
 // it that does not belong to MenuBarAgent belongs to the app owning the item.
 
+// All aliases are updated in the same refresh cycle, so one read of the
+// accessibility tree is shared between them for this TTL; alias.c's
+// capture cache uses the same TTL so the item list and the captured
+// MenuBarAgent window stay on the same cycle.
+#define MENUBAR_AGENT_CACHE_NS (250ULL * 1000ULL * 1000ULL)
+
 struct menubar_agent_item {
   char* owner;
   char* name;
@@ -19,16 +25,19 @@ struct menubar_agent_item {
   uint32_t wid;
   // Frame of the item in global screen coordinates
   CGRect frame;
-  // Frame of the item relative to the MenuBarAgent window
+  // Frame of the item relative to the MenuBarAgent window; CGRectZero
+  // for pre-macOS 27 items, which have a window of their own
   CGRect crop;
 };
+
+void menubar_agent_items_sort(struct menubar_agent_item* items, uint32_t count);
 
 bool menubar_agent_available(void);
 bool menubar_agent_trusted(bool prompt);
 
-// Returns the items currently drawn on the menu bar of the main display.
-// The caller owns the returned array and has to release it with
-// menubar_agent_items_free.
+// Returns the items currently drawn on the menu bar of the main display,
+// sorted by descending frame x (rightmost first). The caller owns the
+// returned array and has to release it with menubar_agent_items_free.
 uint32_t menubar_agent_copy_items(struct menubar_agent_item** items);
 void menubar_agent_items_free(struct menubar_agent_item* items, uint32_t count);
 

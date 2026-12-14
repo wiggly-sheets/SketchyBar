@@ -1,16 +1,14 @@
 #include "menubar_agent.h"
 #include "misc/helpers.h"
-#include "source_pid.h"
+// Short per-query AX messaging timeout: a single unresponsive app must
+// not block the main thread for long.
+#define AX_MESSAGING_TIMEOUT 0.25f
 #include "workspace.h"
 #include <AppKit/AppKit.h>
 #include <ApplicationServices/ApplicationServices.h>
 
 #define MENUBAR_AGENT_BUNDLE_ID @"com.apple.MenuBarAgent"
-#define MENUBAR_AGENT_MESSAGING_TIMEOUT 0.25f
 #define MENUBAR_AGENT_MAX_DEPTH 8
-// All aliases are updated in the same refresh cycle, so one read of the
-// accessibility tree is shared between them for a short time.
-#define MENUBAR_AGENT_CACHE_NS (250ULL * 1000ULL * 1000ULL)
 // Aggregate budget for one scan of the agent's items. Per-call timeouts
 // bound a single query, this bounds items x descent depth so a hung app
 // can not block the main thread for the whole read.
@@ -56,9 +54,14 @@ bool menubar_agent_trusted(bool prompt) {
   return trusted;
 }
 
+static bool menubar_agent_deadline_passed(uint64_t deadline) {
+  return clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW_APPROX) >= deadline;
+}
+
+// Get an attribute of an accessibility element. The caller owns the result.
 static CFTypeRef ax_copy_attribute(AXUIElementRef element, CFStringRef attribute) {
   if (!element) return NULL;
-  AXUIElementSetMessagingTimeout(element, MENUBAR_AGENT_MESSAGING_TIMEOUT);
+  AXUIElementSetMessagingTimeout(element, AX_MESSAGING_TIMEOUT);
   CFTypeRef value = NULL;
   if (AXUIElementCopyAttributeValue(element, attribute, &value)
       != kAXErrorSuccess) {
@@ -67,8 +70,45 @@ static CFTypeRef ax_copy_attribute(AXUIElementRef element, CFStringRef attribute
   return value;
 }
 
-static bool menubar_agent_deadline_passed(uint64_t deadline) {
-  return clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW_APPROX) >= deadline;
+// Get the frame of an accessibility element. Sets a short messaging timeout
+// so a hung app can not block the caller indefinitely.
+static bool ax_copy_frame(AXUIElementRef element, CGRect* out_frame) {
+  if (!element) return false;
+
+  AXValueRef position_value = (AXValueRef)ax_copy_attribute(element,
+                                                            kAXPositionAttribute);
+  if (!position_value) return false;
+
+  AXValueRef size_value = (AXValueRef)ax_copy_attribute(element,
+                                                        kAXSizeAttribute);
+  if (!size_value) {
+    CFRelease(position_value);
+    return false;
+  }
+
+  CGPoint position;
+  CGSize size;
+  bool success = false;
+  if (AXValueGetValue(position_value, kAXValueCGPointType, &position) &&
+      AXValueGetValue(size_value, kAXValueCGSizeType, &size)) {
+    out_frame->origin = position;
+    out_frame->size = size;
+    success = true;
+  }
+
+  CFRelease(position_value);
+  CFRelease(size_value);
+  return success;
+}
+
+// Get children of an accessibility element. The caller owns the result.
+static CFArrayRef ax_copy_children(AXUIElementRef element) {
+  CFTypeRef children = ax_copy_attribute(element, kAXChildrenAttribute);
+  if (children && CFGetTypeID(children) != CFArrayGetTypeID()) {
+    CFRelease(children);
+    return NULL;
+  }
+  return (CFArrayRef)children;
 }
 
 static char* ax_copy_identifier(AXUIElementRef element) {
@@ -125,7 +165,7 @@ static pid_t menubar_agent_resolve_owner(AXUIElementRef child,
     }
 
     pid_t pid = 0;
-    AXUIElementSetMessagingTimeout(element, MENUBAR_AGENT_MESSAGING_TIMEOUT);
+    AXUIElementSetMessagingTimeout(element, AX_MESSAGING_TIMEOUT);
     if (AXUIElementGetPid(element, &pid) != kAXErrorSuccess) break;
     if (pid != agent_pid) {
       owner = pid;
@@ -203,7 +243,7 @@ static AXUIElementRef menubar_agent_copy_main_window(AXUIElementRef agent,
   AXUIElementRef result = NULL;
   int window_count = CFArrayGetCount(windows);
   for (int i = 0; i < window_count; i++) {
-    if (clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW_APPROX) >= deadline) break;
+    if (menubar_agent_deadline_passed(deadline)) break;
 
     AXUIElementRef window = (AXUIElementRef)CFArrayGetValueAtIndex(windows, i);
     CGRect frame;
@@ -224,9 +264,29 @@ static AXUIElementRef menubar_agent_copy_main_window(AXUIElementRef agent,
   return result;
 }
 
-static void menubar_agent_items_sort(struct menubar_agent_item* items,
-                                     uint32_t count) {
-  // Highest x position first, as for the window based item list
+static CFArrayRef menubar_agent_copy_agent_children(pid_t agent_pid,
+                                                    uint64_t deadline,
+                                                    CGRect* window_frame_out) {
+  AXUIElementRef agent = AXUIElementCreateApplication(agent_pid);
+  if (!agent) return NULL;
+  AXUIElementSetMessagingTimeout(agent, AX_MESSAGING_TIMEOUT);
+
+  CGRect window_frame = CGRectNull;
+  AXUIElementRef window = menubar_agent_copy_main_window(agent,
+                                                         &window_frame,
+                                                         deadline      );
+  CFRelease(agent);
+  if (!window) return NULL;
+  if (window_frame_out) *window_frame_out = window_frame;
+
+  CFArrayRef children = ax_copy_children(window);
+  CFRelease(window);
+  return children;
+}
+
+void menubar_agent_items_sort(struct menubar_agent_item* items,
+                              uint32_t count) {
+  // Highest x position first (rightmost first), stable for equal x.
   for (uint32_t i = 1; i < count; i++) {
     struct menubar_agent_item item = items[i];
     int32_t j = i - 1;
@@ -248,20 +308,11 @@ static uint32_t menubar_agent_read_items(struct menubar_agent_item** out,
   uint64_t deadline = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW_APPROX)
                       + MENUBAR_AGENT_SCAN_BUDGET_NS;
 
-  AXUIElementRef agent = AXUIElementCreateApplication(agent_pid);
-  if (!agent) return 0;
-  AXUIElementSetMessagingTimeout(agent, MENUBAR_AGENT_MESSAGING_TIMEOUT);
-
   CGRect window_frame = CGRectNull;
-  AXUIElementRef window = menubar_agent_copy_main_window(agent,
-                                                           &window_frame,
-                                                           deadline     );
-  CFRelease(agent);
-  if (!window) return 0;
-
+  CFArrayRef children = menubar_agent_copy_agent_children(agent_pid,
+                                                          deadline,
+                                                          &window_frame);
   uint32_t wid = menubar_agent_window_id(agent_pid, window_frame);
-  CFArrayRef children = ax_copy_children(window);
-  CFRelease(window);
   if (!wid || !children) {
     if (children) CFRelease(children);
     return 0;
@@ -397,26 +448,16 @@ bool menubar_agent_press(CGRect frame) {
     uint64_t deadline = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW_APPROX)
                         + MENUBAR_AGENT_SCAN_BUDGET_NS;
 
-    AXUIElementRef agent = AXUIElementCreateApplication(agent_pid);
-    if (!agent) return false;
-    AXUIElementSetMessagingTimeout(agent, MENUBAR_AGENT_MESSAGING_TIMEOUT);
-
-    CGRect window_frame = CGRectNull;
-    AXUIElementRef window = menubar_agent_copy_main_window(agent,
-                                                           &window_frame,
-                                                           deadline     );
-    CFRelease(agent);
-    if (!window) return false;
-
-    CFArrayRef children = ax_copy_children(window);
-    CFRelease(window);
+    CFArrayRef children = menubar_agent_copy_agent_children(agent_pid,
+                                                            deadline,
+                                                            NULL);
     if (!children) return false;
 
     CGPoint center = CGPointMake(CGRectGetMidX(frame), CGRectGetMidY(frame));
     bool pressed = false;
     int child_count = CFArrayGetCount(children);
     for (int i = 0; i < child_count; i++) {
-      if (clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW_APPROX) >= deadline) break;
+      if (menubar_agent_deadline_passed(deadline)) break;
 
       AXUIElementRef child = (AXUIElementRef)CFArrayGetValueAtIndex(children,
                                                                     i       );
@@ -430,7 +471,7 @@ bool menubar_agent_press(CGRect frame) {
       menubar_agent_resolve_owner(child, agent_pid, deadline, NULL, &element, NULL);
       if (!element) break;
 
-      AXUIElementSetMessagingTimeout(element, MENUBAR_AGENT_MESSAGING_TIMEOUT);
+      AXUIElementSetMessagingTimeout(element, AX_MESSAGING_TIMEOUT);
       pressed = AXUIElementPerformAction(element, kAXPressAction)
                 == kAXErrorSuccess;
       CFRelease(element);

@@ -18,10 +18,8 @@ struct group {
 
 struct group* group_create();
 void group_init(struct group* group);
-void group_set_name(struct group* group, char* _name);
 void group_add_member(struct group* group, struct bar_item* item);
 void group_remove_member(struct group* group, struct bar_item* bar_item);
-uint32_t group_get_length(struct group* group, struct bar* bar, bool vertical);
 
 // cross_centre is the container cross-axis centre (bar strip centre for bar
 // groups, cell centre for popup groups), consumed by the horizontal branch

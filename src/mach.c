@@ -24,7 +24,7 @@ mach_port_t mach_get_bs_port(char* bs_name) {
   return port;
 }
 
-void mach_receive_message(mach_port_t port, struct mach_buffer* buffer, bool timeout) {
+static void mach_receive_message(mach_port_t port, struct mach_buffer* buffer, bool timeout) {
   *buffer = (struct mach_buffer) { 0 };
   mach_msg_return_t msg_return;
   if (timeout)
@@ -133,7 +133,7 @@ char* mach_send_message(mach_port_t port, char* message, uint32_t len, bool awai
   return NULL;
 }
 
-void mach_message_callback(CFMachPortRef port, void* message, CFIndex size, void* context) {
+static void mach_message_callback(CFMachPortRef port, void* message, CFIndex size, void* context) {
   struct mach_server* mach_server = context;
   mach_msg_header_t* header = message;
   struct mach_message* received = message;
@@ -205,7 +205,6 @@ bool mach_server_begin(struct mach_server* mach_server, mach_handler handler) {
   }
 
   mach_server->handler = handler;
-  mach_server->is_running = true;
 
   CFMachPortContext context = {0, (void*)mach_server};
 

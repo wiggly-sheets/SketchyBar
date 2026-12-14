@@ -26,7 +26,6 @@ struct mach_buffer {
 typedef MACH_HANDLER(mach_handler);
 
 struct mach_server {
-  bool is_running;
   mach_port_name_t task;
   mach_port_t port;
   mach_port_t bs_port;

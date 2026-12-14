@@ -4,112 +4,30 @@
 #include <CoreFoundation/CFBase.h>
 #include <CoreFoundation/CoreFoundation.h>
 
-struct menu_item {
-  char* owner;
-  char* name;
-
-  float x_pos;
-  uint32_t wid;
-  uint64_t layer;
-
-  CGRect bounds;
-  // Part of the window that shows the item, empty if the item has a window of
-  // its own (macOS < 27)
-  CGRect crop;
+struct menubar_agent_item_list {
+  struct menubar_agent_item* items;
+  uint32_t count;
 };
 
-void menu_item_init(struct menu_item* menu_item) {
-  memset(menu_item, 0, sizeof(struct menu_item)); 
-  menu_item->x_pos = g_nirvana.x;
-}
-
-void menu_item_clear(struct menu_item* menu_item) {
-  if (menu_item->name) free(menu_item->name);
-  if (menu_item->owner) free(menu_item->owner);
-  memset(menu_item, 0, sizeof(struct menu_item)); 
-}
-
-struct menu_item_list {
-  struct menu_item* menu_items;
-  uint32_t menu_item_count;
-};
-
-void menu_item_list_init(struct menu_item_list* menu_item_list, uint32_t menu_item_count) {
-  menu_item_list->menu_items = malloc(sizeof(struct menu_item)*menu_item_count);
-  menu_item_list->menu_item_count = menu_item_count;
-  for (int i = 0; i < menu_item_count; i++) {
-    menu_item_init(menu_item_list->menu_items + i);
-  }
-}
-
-void menu_item_list_sort(struct menu_item_list* menu_item_list) {
-  struct menu_item tmp;
-  for (int i = 0; i < menu_item_list->menu_item_count; i++) {
-    float highest_value = g_nirvana.x;
-    uint32_t highest_value_index = 0;
-    for (int j = i; j < menu_item_list->menu_item_count; j++) {
-      if (menu_item_list->menu_items[j].x_pos > highest_value) {
-        highest_value = menu_item_list->menu_items[j].x_pos;
-        highest_value_index = j;
-      }
-    }
-    if (i != highest_value_index) {
-      tmp = menu_item_list->menu_items[i];
-      menu_item_list->menu_items[i]
-                            = menu_item_list->menu_items[highest_value_index];
-      menu_item_list->menu_items[highest_value_index] = tmp;
-    }
-  }
-}
-
-void menu_item_list_clear(struct menu_item_list* menu_item_list) {
-  if (menu_item_list->menu_items) {
-    for (int i = 0; i < menu_item_list->menu_item_count; i++) {
-      menu_item_clear(menu_item_list->menu_items + i);
-    }
-    free(menu_item_list->menu_items);
-  }
-  memset(menu_item_list, 0, sizeof(struct menu_item_list)); 
-}
-
-static struct menu_item_list get_menubar_agent_item_list() {
-  struct menubar_agent_item* items = NULL;
-  uint32_t count = menubar_agent_copy_items(&items);
-
-  struct menu_item_list menu_item_list;
-  menu_item_list_init(&menu_item_list, count);
-  for (uint32_t i = 0; i < count; i++) {
-    struct menu_item* menu_item = menu_item_list.menu_items + i;
-    menu_item->owner = items[i].owner;
-    menu_item->name = items[i].name;
-    menu_item->x_pos = items[i].frame.origin.x;
-    menu_item->wid = items[i].wid;
-    menu_item->layer = 0;
-    menu_item->bounds = items[i].frame;
-    menu_item->crop = items[i].crop;
-    // Ownership of the strings moved to the menu item
-    items[i].owner = NULL;
-    items[i].name = NULL;
-  }
-  menubar_agent_items_free(items, count);
-  return menu_item_list;
-}
-
-struct menu_item_list get_menu_item_list() {
+static struct menubar_agent_item_list get_menu_item_list(void) {
   // On macOS 27 status items no longer have windows of their own
-  if (menubar_agent_available()) return get_menubar_agent_item_list();
+  if (menubar_agent_available()) {
+    struct menubar_agent_item* items = NULL;
+    uint32_t count = menubar_agent_copy_items(&items);
+    return (struct menubar_agent_item_list){ items, count };
+  }
 
   CFArrayRef window_list = CGWindowListCopyWindowInfo(kCGWindowListOptionAll,
                                                       kCGNullWindowID        );
 
-  struct menu_item_list menu_item_list;
   if (!window_list) {
     // The window server query failed: report no items instead of crashing
-    menu_item_list_init(&menu_item_list, 0);
-    return menu_item_list;
+    return (struct menubar_agent_item_list){ NULL, 0 };
   }
   int window_count = CFArrayGetCount(window_list);
-  menu_item_list_init(&menu_item_list, window_count);
+  struct menubar_agent_item_list list;
+  list.items = calloc(window_count > 0 ? window_count : 1,
+                      sizeof(struct menubar_agent_item));
 
   int item_count = 0;
   for (int i = 0; i < window_count; ++i) {
@@ -156,19 +74,19 @@ struct menu_item_list get_menu_item_list() {
                      CFNumberGetType(window_id_ref),
                      &wid                           );
     
-    struct menu_item* menu_item = menu_item_list.menu_items + item_count++;
-    menu_item->owner = owner_copy;
-    menu_item->name = cfstring_copy(name_ref);
-    menu_item->x_pos = bounds.origin.x;
-    menu_item->wid = wid;
-    menu_item->layer = layer;
-    menu_item->bounds = bounds;
+    struct menubar_agent_item* item = list.items + item_count++;
+    item->owner = owner_copy;
+    item->name = cfstring_copy(name_ref);
+    item->wid = wid;
+    item->frame = bounds;
+    // crop stays CGRectZero from calloc: pre-27 items have a window
+    // of their own, so there is no MenuBarAgent crop (menubar_agent.h).
   }
 
-  menu_item_list.menu_item_count = item_count;
-  menu_item_list_sort(&menu_item_list);
+  list.count = item_count;
+  menubar_agent_items_sort(list.items, list.count);
   CFRelease(window_list);
-  return menu_item_list;
+  return list;
 }
 
 void print_all_menu_items(FILE* rsp) {
@@ -190,12 +108,12 @@ void print_all_menu_items(FILE* rsp) {
     return;
   }
 
-  struct menu_item_list menu_item_list = get_menu_item_list();
-  if (menu_item_list.menu_item_count > 0) {
+  struct menubar_agent_item_list list = get_menu_item_list();
+  if (list.count > 0) {
     fprintf(rsp, "[\n");
     int counter = 0;
-    for (int i = 0; i < menu_item_list.menu_item_count; i++) {
-      struct menu_item* item = menu_item_list.menu_items + i;
+    for (int i = 0; i < list.count; i++) {
+      struct menubar_agent_item* item = list.items + i;
       if (counter++ > 0) {
         fprintf(rsp, ", \n");
       }
@@ -209,16 +127,16 @@ void print_all_menu_items(FILE* rsp) {
     }
     fprintf(rsp, "\n]\n");
   }
-  menu_item_list_clear(&menu_item_list);
+  menubar_agent_items_free(list.items, list.count);
 }
 
-void alias_get_permission(struct alias* alias) { 
+static void alias_get_permission(struct alias* alias) { 
   alias->menubar_agent = menubar_agent_available();
   if (alias->menubar_agent) menubar_agent_trusted(true);
 
 #if __MAC_OS_X_VERSION_MAX_ALLOWED >= 110000 
   if (__builtin_available(macOS 11.0, *)) {
-    alias->permission = CGRequestScreenCaptureAccess();
+    CGRequestScreenCaptureAccess();
   }
 #else
   if(__builtin_available(macos 10.15, *)) {
@@ -233,8 +151,7 @@ void alias_get_permission(struct alias* alias) {
 }
 
 void alias_init(struct alias* alias) {
-  alias->name = NULL;
-  alias->owner = NULL;
+  alias_clear_pointers(alias);
   alias->color_override = false;
   color_init(&alias->color, 0xffff0000);
   alias->update_frequency = 1;
@@ -248,10 +165,10 @@ void alias_init(struct alias* alias) {
 }
 
 static void alias_find_window(struct alias* alias) {
-  struct menu_item_list menu_item_list = get_menu_item_list();
+  struct menubar_agent_item_list list = get_menu_item_list();
   
-  for (int i = 0; i < menu_item_list.menu_item_count; ++i) {
-    struct menu_item* item = menu_item_list.menu_items + i;
+  for (int i = 0; i < list.count; ++i) {
+    struct menubar_agent_item* item = list.items + i;
     if (!alias->owner || strcmp(alias->owner, item->owner) != 0) continue;
     if (!alias->name || strcmp(alias->name, item->name) != 0) {
       if (alias->name) {
@@ -268,17 +185,17 @@ static void alias_find_window(struct alias* alias) {
 
     alias->window.id = item->wid;
     alias->crop = item->crop;
-    alias->item_frame = item->bounds;
-    alias->window.frame.size = item->bounds.size;
-    alias->window.origin = item->bounds.origin;
+    alias->item_frame = item->frame;
+    alias->window.frame.size = item->frame.size;
+    alias->window.origin = item->frame.origin;
 
-    menu_item_list_clear(&menu_item_list);
+    menubar_agent_items_free(list.items, list.count);
     return;
   }
   alias->window.id = 0;
   alias->crop = CGRectNull;
   alias->item_frame = CGRectNull;
-  menu_item_list_clear(&menu_item_list);
+  menubar_agent_items_free(list.items, list.count);
 }
 
 // Copies the part of a captured window that shows the menu bar item. The
@@ -320,10 +237,10 @@ static CGImageRef alias_crop_image(CGImageRef image_ref, CGRect window_frame, CG
 
 // Captured MenuBarAgent window, shared by every item it draws. The
 // accessibility item list is cached for the same short window in
-// menubar_agent.m, so one capture is reused for that cycle and cropped per
-// alias. Main-thread only, like the rest of the alias update path; the cache
-// lives for the process, like the other static caches in this codebase.
-#define ALIAS_CAPTURE_CACHE_NS (250ULL * 1000ULL * 1000ULL)
+// menubar_agent.m (MENUBAR_AGENT_CACHE_NS in menubar_agent.h), so one
+// capture is reused for that cycle and cropped per alias. Main-thread
+// only, like the rest of the alias update path; the cache lives for the
+// process, like the other static caches in this codebase.
 static CGImageRef g_capture_image = NULL;
 static uint32_t g_capture_wid = 0;
 static CGSize g_capture_size = {0};
@@ -335,7 +252,7 @@ static uint64_t g_capture_time = 0;
 static CGImageRef alias_capture_window(struct window* window, bool* disabled) {
   uint64_t now = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW_APPROX);
   if (g_capture_image && g_capture_wid == window->id
-      && now - g_capture_time <= ALIAS_CAPTURE_CACHE_NS) {
+      && now - g_capture_time <= MENUBAR_AGENT_CACHE_NS) {
     *disabled = false;
     window->frame.size = g_capture_size;
     return CGImageRetain(g_capture_image);
@@ -454,12 +371,18 @@ void alias_draw(struct alias* alias, CGContextRef context) {
   }
 }
 
+void alias_clear_pointers(struct alias* alias) {
+  alias->name = NULL;
+  alias->owner = NULL;
+  image_clear_pointers(&alias->image);
+  window_clear(&alias->window);
+}
+
 void alias_destroy(struct alias* alias) {
   image_destroy(&alias->image);
   if (alias->name) free(alias->name);
   if (alias->owner) free(alias->owner);
-  alias->name = NULL;
-  alias->owner = NULL;
+  alias_clear_pointers(alias);
 }
 
 void alias_calculate_bounds(struct alias* alias, uint32_t x, uint32_t y) {

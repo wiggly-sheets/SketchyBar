@@ -64,14 +64,10 @@ bool background_set_height(struct background* background, uint32_t height);
 uint32_t background_configured_height(struct background* background);
 bool background_set_padding_left(struct background* background, uint32_t pad);
 bool background_set_padding_right(struct background* background, uint32_t pad);
-bool background_set_gradient_enabled(struct background* background, bool enabled);
-bool background_set_gradient_angle(struct background* background, float angle);
-bool background_set_gradient_color_1(struct background* background, uint32_t color);
-bool background_set_gradient_color_2(struct background* background, uint32_t color);
 
 void background_draw(struct background* background, CGContextRef context);
 
-struct background_clip* background_get_clip(struct background* background, uint32_t adid);
+struct background_clip* background_get_clip(struct background* background, uint32_t slot);
 void background_clip_bar(struct background* background, CGFloat offset_x, CGFloat offset_y, struct bar* bar);
 bool background_has_clip_for_bar(struct background* background, struct bar* bar);
 void background_clear_clip_for_bar(struct background* background, struct bar* bar);
