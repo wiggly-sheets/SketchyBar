@@ -1,15 +1,15 @@
 #include "window.h"
 #include "bar_manager.h"
+#include "animation.h"
 #include "misc/helpers.h"
 #include "surface.h"
 #include "layer.h"
 #include <pthread.h>
 
-extern struct bar_manager g_bar_manager;
 extern int64_t g_disable_capture;
 extern CGError (* SBSLSTransactionAddPostDecodeAction)(CFTypeRef, void (^)());
 
-int g_space = 0;
+static int g_space = 0;
 
 void window_init(struct window* window) {
   window->context = NULL;
@@ -23,7 +23,7 @@ void window_init(struct window* window) {
   window->order_mode = W_ABOVE;
 }
 
-static CFTypeRef window_create_region(struct window* window, CGRect frame) {
+static CFTypeRef window_create_region(CGRect frame) {
   CFTypeRef frame_region;
   CGSNewRegionWithRect(&frame, &frame_region);
   return frame_region;
@@ -95,7 +95,7 @@ void window_open(struct window* window, CGRect frame) {
 
   // Stays 0 when WindowServer refuses the window.
   uint32_t id = 0;
-  CFTypeRef frame_region = window_create_region(window, frame);
+  CFTypeRef frame_region = window_create_region(frame);
   CFTypeRef empty_region = CGRegionCreateEmptyRegion();
   SLSNewWindowWithOpaqueShapeAndContext(g_connection,
                                         kCGBackingStoreBuffered,
@@ -233,7 +233,7 @@ bool window_apply_frame(struct window* window, bool forced) {
   }
   if (window->needs_resize || forced) {
     windows_freeze();
-    CFTypeRef frame_region = window_create_region(window, window->frame);
+    CFTypeRef frame_region = window_create_region(window->frame);
     // Callbacks can outlive the allocation containing the window.
     struct surface* surface = window->surface;
     surface_retain(surface);
@@ -348,7 +348,7 @@ void window_order(struct window* window, struct window* parent, int mode) {
 // bottom to top, with each window the only ordering child of the one below
 // it: the window server then keeps the whole stack together, whichever window
 // it brings forward.
-void windows_set_order_chain(struct window* root,
+static void windows_set_order_chain(struct window* root,
                              struct window** windows,
                              int count                ) {
   struct window* parent = root;
@@ -371,7 +371,7 @@ void windows_set_order_chain(struct window* root,
 
 
 
-void windows_order_items(struct window* root, struct bar_item** items, int count, uint32_t adid, int level, bool skip_popup_members) {
+void windows_order_items(struct window* root, struct bar_item** items, int count, uint32_t slot, int level, bool skip_popup_members) {
   // Heap, not stack VLAs: count follows the user-created item count.
   struct window** chain = malloc(sizeof(struct window*) * (count + 1));
   struct window** ordered = malloc(sizeof(struct window*) * (count + 1));
@@ -387,7 +387,7 @@ void windows_order_items(struct window* root, struct bar_item** items, int count
     if (!bar_item) continue;
     if (skip_popup_members && bar_item->position == SLOT_POPUP) continue;
 
-    struct window* window = bar_item_peek_window(bar_item, adid);
+    struct window* window = bar_item_peek_window(bar_item, slot);
     if (!window) continue;
     window_set_level(window, level);
 

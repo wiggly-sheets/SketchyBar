@@ -1,4 +1,5 @@
 #include "workspace.h"
+#include "display_nsscreen.h"
 #include "misc/helpers.h"
 
 #include <AppKit/AppKit.h>
@@ -31,11 +32,6 @@ void workspace_event_handler_begin(void **context) {
     [ws_context init];
 }
 
-void workspace_event_handler_end(void *context) {
-    workspace_context *ws_context = (workspace_context *) context;
-    [ws_context dealloc];
-}
-
 void workspace_create_custom_observer (void **context, char* notification) {
     workspace_context *ws_context = *context;
     [ws_context addCustomObserver:@(notification)];
@@ -44,21 +40,7 @@ void workspace_create_custom_observer (void **context, char* notification) {
 int workspace_display_notch_height(uint32_t did)
 {
   if (!CGDisplayIsBuiltin(did)) return 0;
-
-  int height = 0;
-  #if __MAC_OS_X_VERSION_MAX_ALLOWED >= 120000
-  if (__builtin_available(macos 12.0, *)) {
-    @autoreleasepool {
-      for (NSScreen *screen in [NSScreen screens]) {
-        if ([[[screen deviceDescription] objectForKey:@"NSScreenNumber"] unsignedIntValue] == did) {
-            height = screen.safeAreaInsets.top;
-        }
-      }
-    }
-  }
-  #endif
-
-  return height;
+  return display_nsscreen_top_safe_area_inset(did);
 }
 
 void forced_front_app_event() {

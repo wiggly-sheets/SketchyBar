@@ -7,10 +7,10 @@
 // length (via bar_item_side_extents, whose flag means "length runs along
 // the stack"). advance is the stack-step basis. Documented delta: the
 // merge-base (6284ee8 bar.c:411-423) had explicit const-width branches on
-// the vertical advance; the branch HEAD (0ca2f7e bar.c:530-533) removed
+// the vertical advance; the branch (0ca2f7e bar.c:530-533) removed
 // them and advances by the side_extents along value, which honours const
-// width only when custom_width > content length. This keeps the branch HEAD
-// behavior for a vertical bar (advance == along) and the HEAD top_bottom
+// width only when custom_width > content length. This keeps the branch 0ca2f7e
+// behavior for a vertical bar (advance == along) and the 0ca2f7e top_bottom
 // get_length(false) basis for a horizontal one, where a const item below
 // content length packs tighter while its frame keeps display length.
 
@@ -29,26 +29,26 @@ void bar_manager_item_extent(struct bar_item* bar_item, const struct bar_geometr
 }
 
 struct bar_geometry bar_manager_resolve_geometry(struct bar_manager* bar_manager, struct bar* bar) {
-  bool vertical = bar_manager->position == BAR_SIDE_LEFT
-                  || bar_manager->position == BAR_SIDE_RIGHT;
-  int rotation = ((bar_manager->label_rotation % 360) + 360) % 360;
+  struct bar_config* cfg = bar ? &bar_manager->configs[bar->config]
+                               : &bar_manager->configs[bar_manager->active_config];
+  bool vertical = cfg->position == BAR_SIDE_LEFT
+                  || cfg->position == BAR_SIDE_RIGHT;
+  int rotation = ((cfg->label_rotation % 360) + 360) % 360;
   bool rotated = vertical && (rotation == 90 || rotation == 270);
   // Base parity (6284ee8 left_right): the frame width and the centring
   // both used the background height itself. The bar paddings already
   // start the stack along y (bar_layout_stack left_first); carving them
   // again across the strip triple-uses the same fields and collapses
   // the defaults (25 - 20 - 20) to a 1pt item window. Thickness is the
-  // full height and cross_inset stays 0, upright and rotated alike;
-  // rotation centres across the strip by itself.
+  // full height, upright and rotated alike; rotation centres across
+  // the strip by itself.
   CGFloat thickness = (vertical || !bar)
-                      ? bar_manager->background.bounds.size.height
+                      ? cfg->background.bounds.size.height
                       : bar->window.frame.size.height;
-  CGFloat cross_inset = 0;
   return (struct bar_geometry) { vertical,
                                     rotated,
                                     thickness,
-                                    cross_inset,
-                                    (enum bar_side)bar_manager->position,
+                                    (enum bar_side)cfg->position,
                                     rotation };
 }
 
@@ -66,8 +66,9 @@ uint32_t bar_manager_length_for_bar_side(struct bar_manager* bar_manager, struct
 
       // On a side bar the width is the cross-axis size, so it never stands in
       // for stack space and the paddings always apply. The total sums the
-      // advance extent, matching HEAD: horizontal get_length(false) basis,
-      // vertical side_extents along value (see bar_manager_item_extent).
+      // advance extent: horizontal basis is length without const-width
+      // treatment, vertical uses the side_extents along value (see
+      // bar_manager_item_extent).
       int padding = (!geometry->vertical && bar_item->has_const_width)
                     ? 0
                     : bar_item->background.padding_left

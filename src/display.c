@@ -1,14 +1,12 @@
 #include "display.h"
 #include "display_nsscreen.h"
 #include "misc/helpers.h"
+#include "workspace.h"
 
-extern int workspace_display_notch_height(uint32_t did);
-extern int g_connection;
-extern int g_space_management_mode;
 extern bool g_brightness_events;
 
 
-float g_last_brightness = -1.f;
+static float g_last_brightness = -1.f;
 static void brightness_handler(void* notification_center, uint32_t did, void* name, const void* sender, CFDictionaryRef info) {
   float b = 0;
   float* brightness = &b;
@@ -43,7 +41,7 @@ static DISPLAY_EVENT_HANDLER(display_handler) {
   }
 }
 
-CFStringRef display_uuid(uint32_t did) {
+static CFStringRef display_uuid(uint32_t did) {
   CFUUIDRef uuid_ref = CGDisplayCreateUUIDFromDisplayID(did);
   if (!uuid_ref) return NULL;
 
@@ -104,6 +102,22 @@ uint64_t *display_space_list(uint32_t did, int *count) {
   return space_list;
 }
 
+static int display_arrangement_index_for_uuid(CFStringRef uuid) {
+  CFArrayRef displays = SLSCopyManagedDisplays(g_connection);
+  if (!displays) return 0;
+
+  int result = 0;
+  int displays_count = CFArrayGetCount(displays);
+  for (int i = 0; i < displays_count; ++i) {
+    if (CFEqual(CFArrayGetValueAtIndex(displays, i), uuid)) {
+      result = i + 1;
+      break;
+    }
+  }
+  CFRelease(displays);
+  return result;
+}
+
 int display_arrangement(uint32_t did) {
   if (display_active_display_count() == 1) {
     uint32_t result = 0;
@@ -116,22 +130,7 @@ int display_arrangement(uint32_t did) {
   CFStringRef uuid = display_uuid(did);
   if (!uuid) return 0;
 
-  CFArrayRef displays = SLSCopyManagedDisplays(g_connection);
-  if (!displays) {
-    CFRelease(uuid);
-    return 0;
-  }
-
-  int result = 0;
-  int displays_count = CFArrayGetCount(displays);
-
-  for (int i = 0; i < displays_count; ++i) {
-    if (CFEqual(CFArrayGetValueAtIndex(displays, i), uuid)) {
-      result = i + 1;
-      break;
-    }
-  }
-  CFRelease(displays);
+  int result = display_arrangement_index_for_uuid(uuid);
   CFRelease(uuid);
   return result;
 }
@@ -161,7 +160,7 @@ static CFStringRef display_active_display_uuid(void) {
   } else return SLSCopyActiveMenuBarDisplayIdentifier(g_connection);
 }
 
-uint32_t display_active_display_id(void) {
+static uint32_t display_active_display_id(void) {
   if (display_active_display_count() == 1) {
     uint32_t did = 0;
     uint32_t count = 0;
@@ -179,22 +178,6 @@ uint32_t display_active_display_id(void) {
   uint32_t result = CGDisplayGetDisplayIDFromUUID(uuid_ref);
   CFRelease(uuid_ref);
   CFRelease(uuid);
-  return result;
-}
-
-CFStringRef display_arrangement_display_uuid(int arrangement) {
-  CFStringRef result = NULL;
-  CFArrayRef displays = SLSCopyManagedDisplays(g_connection);
-  if (!displays) return result;
-
-  int displays_count = CFArrayGetCount(displays);
-  for (int i = 0; i < displays_count; ++i) {
-    if ((i+1) != arrangement) continue;
-    result = CFRetain(CFArrayGetValueAtIndex(displays, i));
-    break;
-  }
-
-  CFRelease(displays);
   return result;
 }
 
@@ -222,22 +205,8 @@ uint32_t display_active_display_adid(void) {
 
   CFStringRef uuid = display_active_display_uuid();
   if (!uuid) return 0;
-  CFArrayRef displays = SLSCopyManagedDisplays(g_connection);
-  if (!displays) {
-    CFRelease(uuid);
-    return 0;
-  }
 
-  int result = 0;
-  int displays_count = CFArrayGetCount(displays);
-
-  for (int i = 0; i < displays_count; ++i) {
-    if (CFEqual(CFArrayGetValueAtIndex(displays, i), uuid)) {
-      result = i + 1;
-      break;
-    }
-  }
-  CFRelease(displays);
+  int result = display_arrangement_index_for_uuid(uuid);
   CFRelease(uuid);
   return result;
 }
@@ -299,11 +268,6 @@ uint32_t *display_active_display_list(uint32_t *count) {
 
 bool display_begin() {
   return CGDisplayRegisterReconfigurationCallback(display_handler, NULL)
-          == kCGErrorSuccess;
-}
-
-bool display_end() {
-  return CGDisplayRemoveReconfigurationCallback(display_handler, NULL)
           == kCGErrorSuccess;
 }
 

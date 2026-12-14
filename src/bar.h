@@ -3,6 +3,8 @@
 #include "misc/helpers.h"
 #include "window.h"
 
+#define BAR_CONFIG_MAX 4
+
 struct bar {
   bool shown;
   bool hidden;
@@ -12,14 +14,18 @@ struct bar {
   uint64_t dsid;
   uint32_t did;
   uint32_t adid;
+  uint32_t config;
   // The level bar_order_item_windows last applied to the bar's windows.
   uint32_t window_level;
 
   struct window window;
 };
 
-struct bar *bar_create(uint32_t did, uint32_t adid);
-void bar_close_window(struct bar* bar);
+struct bar *bar_create(uint32_t did, uint32_t adid, uint32_t config);
+
+static inline uint32_t bar_window_slot(struct bar* bar) {
+  return (bar->adid - 1) * BAR_CONFIG_MAX + bar->config + 1;
+}
 void bar_destroy(struct bar* bar);
 void bar_set_hidden(struct bar* bar, bool hidden);
 void bar_calculate_bounds(struct bar* bar);

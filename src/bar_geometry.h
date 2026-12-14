@@ -9,7 +9,6 @@ struct bar_geometry {
   bool vertical;
   bool rotated;
   CGFloat thickness;
-  CGFloat cross_inset;
   enum bar_side side;
   // Normalized label rotation in degrees (0..359). Only 90 and 270 swap
   // the stack extents; other values are rejected by the setter.

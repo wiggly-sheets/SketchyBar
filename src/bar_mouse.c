@@ -184,11 +184,6 @@ void bar_manager_handle_mouse_scrolled_global(struct bar_manager* bar_manager, i
   env_vars_destroy(&env_vars);
 }
 
-void bar_manager_handle_mouse_entered(struct bar_manager* bar_manager, struct bar_item* bar_item, struct window* window) {
-  if (!bar_item) return;
-  bar_item_mouse_entered(bar_item, window);
-}
-
 void bar_manager_handle_mouse_exited(struct bar_manager* bar_manager, struct bar_item* bar_item) {
   if (!bar_item) {
     for (int i = 0; i < bar_manager->bar_item_count; i++)

@@ -6,11 +6,11 @@ struct bar_item;
 
 struct tooltip {
   struct bar_item* host;
-  // Arrangement index of the host window the tooltip was shown for,
-  // derived at show time while the anchor still equals that window's
-  // origin. Stored because a later relayout moves the window and the
-  // origin match would fail; 0 = unresolved (legacy/fallback paths).
-  uint32_t adid;
+  // Window slot of the host window the tooltip was shown for,
+  // passed explicitly by the caller at show time. Stored because a
+  // later relayout moves the window; 0 = unresolved (legacy/fallback
+  // paths).
+  uint32_t slot;
   CGRect anchor;
 
   struct text text;
@@ -19,5 +19,6 @@ struct tooltip {
 
 void tooltip_init(struct tooltip* tooltip);
 void tooltip_destroy(struct tooltip* tooltip);
-void tooltip_show(struct tooltip* tooltip, struct bar_item* host, CGRect anchor);
+void tooltip_show(struct tooltip* tooltip, struct bar_item* host,
+                  CGRect anchor, uint32_t slot);
 void tooltip_hide(struct tooltip* tooltip);

@@ -50,9 +50,9 @@ static bool bar_manager_cursor_surface(struct bar_manager* bar_manager, CGPoint*
       // Item windows overflow the bar frame (shadow, y_offset reserve), so
       // the point-in-bar fallback below can miss them; resolve the bar from
       // the item window's arrangement index instead.
-      uint32_t adid = bar_item_get_window_adid(bar_item, item_window);
-      if (adid > 0)
-        *bar_out = bar_manager_find_bar_by_adid(bar_manager, adid);
+      uint32_t slot = bar_item_get_window_slot(bar_item, item_window);
+      if (slot > 0)
+        *bar_out = bar_manager_find_bar_by_slot(bar_manager, slot);
     }
   }
 
@@ -76,18 +76,20 @@ static void bar_manager_set_mouse_over(struct bar_manager* bar_manager, struct b
 // window of ours. Treat the strip from the host to the popup (column on
 // horizontal bars, row on side bars) as part of the popup.
 static struct popup* bar_manager_popup_bridge_at_point(struct bar_manager* bar_manager, CGPoint point) {
-  bool vertical_bar = bar_manager->position == BAR_SIDE_LEFT
-                      || bar_manager->position == BAR_SIDE_RIGHT;
   for (int i = 0; i < bar_manager->bar_item_count; i++) {
     struct bar_item* bar_item = bar_manager->bar_items[i];
     if (!bar_item->drawing || !bar_item->popup.drawing) continue;
 
-    struct popup* popup = &bar_item->popup;
-    if (popup->adid < 1) continue;
+    char position = bar_manager->configs[bar_item->config].position;
+    bool vertical_bar = position == BAR_SIDE_LEFT
+                        || position == BAR_SIDE_RIGHT;
 
-    // Peek, not get: this polling path must not create a window for an
-    // adid whose bar is gone.
-    struct window* host = bar_item_peek_window(bar_item, popup->adid);
+    struct popup* popup = &bar_item->popup;
+    if (popup->slot < 1) continue;
+
+    // Peek, not get: this polling path must not create a window for a
+    // slot whose bar is gone.
+    struct window* host = bar_item_peek_window(bar_item, popup->slot);
     if (!host) continue;
 
     CGRect popup_frame = { popup->window.origin, popup->window.frame.size };
@@ -242,13 +244,13 @@ void bar_manager_handle_mouse_entered_window(struct bar_manager* bar_manager, ui
                                                           &window        );
 
   if (bar_item && window) {
-    uint32_t adid = bar_item_get_window_adid(bar_item, window);
-    if (adid > 0) popup_set_adid(&bar_item->popup, adid);
+    uint32_t slot = bar_item_get_window_slot(bar_item, window);
+    if (slot > 0) popup_set_slot(&bar_item->popup, slot);
   }
 
   if (bar_item && own_window) {
     bar_manager_global_mouse_entered_from_item(bar_manager, cursor_bar, cursor_popup);
-    bar_manager_handle_mouse_entered(bar_manager, bar_item, window);
+    bar_item_mouse_entered(bar_item, window);
   }
 }
 

@@ -19,7 +19,7 @@ struct popup {
 
   char align;
 
-  uint32_t adid;
+  uint32_t slot;
   uint32_t cell_size;
   uint32_t cell_width;
   uint32_t cell_padding;
@@ -39,12 +39,12 @@ struct popup {
 };
 
 void popup_init(struct popup* popup, struct bar_item* host);
-void popup_set_anchor(struct popup* popup, CGPoint anchor, uint32_t adid);
-void popup_set_adid(struct popup* popup, uint32_t adid);
-// The one popup display identity: adid, set by hover/click placement,
+void popup_set_anchor(struct popup* popup, CGPoint anchor, uint32_t slot);
+void popup_set_slot(struct popup* popup, uint32_t slot);
+// The one popup display identity: slot, set by hover/click placement,
 // by the anchor pass, and cleared on close. 0 means unplaced.
-static inline bool popup_on_bar(struct popup* popup, uint32_t adid) {
-  return adid > 0 && popup->adid == adid;
+static inline bool popup_on_bar(struct popup* popup, uint32_t slot) {
+  return slot > 0 && popup->slot == slot;
 }
 void popup_add_item(struct popup* popup, struct bar_item* item);
 bool popup_set_drawing(struct popup* popup, bool drawing);
@@ -52,13 +52,12 @@ void popup_remove_item(struct popup* popup, struct bar_item* bar_item);
 
 void popup_clear_pointers(struct popup* popup);
 
-uint32_t popup_get_width(struct popup* popup);
 CGPoint popup_anchor_for_item(struct bar_item* item, CGRect host_frame, const struct bar_geometry* geometry, CGRect display_bounds, CGSize anchor_size, char align);
 void popup_measure_bounds(struct popup* popup, struct bar* bar);
 void popup_calculate_bounds(struct popup* popup, struct bar* bar);
 void popup_draw(struct popup* popup);
 void popup_destroy(struct popup* popup);
 
-void popup_change_space(struct popup* popup, uint64_t dsid, uint32_t adid);
+void popup_change_space(struct popup* popup, uint64_t dsid, uint32_t slot);
 void popup_serialize(struct popup* popup, char* indent, FILE* rsp);
 bool popup_parse_sub_domain(struct popup* popup, FILE* rsp, struct token property, char* message);

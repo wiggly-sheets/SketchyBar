@@ -1,12 +1,10 @@
 #include "event.h"
 #include "bar_manager.h"
+#include "animation.h"
 #include "custom_events.h"
 #include "hotload.h"
 #include "hover.h"
-
-extern struct bar_manager g_bar_manager;
-extern int g_connection;
-extern int g_space_management_mode;
+#include "misc/helpers.h"
 
 static bool g_space_reconcile_pending;
 
@@ -37,24 +35,8 @@ static void event_display_changed(void* context) {
   bar_manager_handle_display_change(&g_bar_manager);
 }
 
-static void event_display_added(void* context) {
-  uint32_t did = (uint32_t)(intptr_t)context;
-  bar_manager_display_added(&g_bar_manager, did);
-}
-
-static void event_display_removed(void* context) {
-  uint32_t did = (uint32_t)(intptr_t)context;
-  bar_manager_display_removed(&g_bar_manager, did);
-}
-
-static void event_display_moved(void* context) {
-  uint32_t did = (uint32_t)(intptr_t)context;
-  bar_manager_display_moved(&g_bar_manager, did);
-}
-
-static void event_display_resized(void* context) {
-  uint32_t did = (uint32_t)(intptr_t)context;
-  bar_manager_display_resized(&g_bar_manager, did);
+static void event_display_membership_changed(void* context) {
+  bar_manager_display_changed(&g_bar_manager);
 }
 
 static void event_menu_bar_hidden_changed(void* context) {
@@ -95,12 +77,12 @@ static void event_mach_message(void* context) {
 static CGPoint event_point_in_window_coords(struct bar_item* bar_item, struct window* window, CGPoint point) {
   CGPoint point_in_window = { point.x - window->origin.x,
                               point.y - window->origin.y };
-  uint32_t adid = bar_item_get_window_adid(bar_item, window);
-  if (adid == 0) return point_in_window;
+  uint32_t slot = bar_item_get_window_slot(bar_item, window);
+  if (slot == 0) return point_in_window;
 
   struct bar_geometry geometry = bar_manager_resolve_geometry(
                       &g_bar_manager,
-                      bar_manager_find_bar_by_adid(&g_bar_manager, adid));
+                      bar_manager_find_bar_by_slot(&g_bar_manager, slot));
   return bar_rotation_local_point(bar_item, window, &geometry, point_in_window);
 }
 
@@ -145,8 +127,8 @@ static void event_mouse_up(void* context) {
   if (bar_item && window) {
     point_in_window_coords = event_point_in_window_coords(bar_item, window, point);
 
-    uint32_t adid = bar_item_get_window_adid(bar_item, window);
-    if (adid > 0) popup_set_adid(&bar_item->popup, adid);
+    uint32_t slot = bar_item_get_window_slot(bar_item, window);
+    if (slot > 0) popup_set_slot(&bar_item->popup, slot);
   }
 
   bar_item_on_click(bar_item,
@@ -193,7 +175,7 @@ static void event_mouse_exited(void* context) {
 }
 
 #define SCROLL_TIMEOUT 150000000
-struct {
+static struct {
   uint64_t timestamp;
   // Accumulated along the axis the bar runs on (see event_mouse_scrolled).
   int delta;
@@ -202,8 +184,29 @@ struct {
 static void event_mouse_scrolled(void* context) {
   CGPoint point = CGEventGetLocation(context);
   uint32_t wid = get_wid_from_cg_event(context);
-  bool vertical = g_bar_manager.position == BAR_SIDE_LEFT
-                  || g_bar_manager.position == BAR_SIDE_RIGHT;
+  struct bar* scroll_bar = bar_manager_get_bar_by_wid(&g_bar_manager, wid);
+  struct bar_item* bar_item = bar_manager_get_item_by_wid(&g_bar_manager,
+                                                          wid,
+                                                          NULL           );
+  if (!bar_item || bar_item->type == BAR_COMPONENT_GROUP)
+    bar_item = bar_manager_get_item_by_point(&g_bar_manager, point, NULL);
+  struct popup* scroll_popup = bar_manager_get_popup_by_wid(&g_bar_manager, wid);
+  struct bar* popup_bar = scroll_popup && scroll_popup->slot >= 1
+                          ? bar_manager_find_bar_by_slot(&g_bar_manager,
+                                                         scroll_popup->slot)
+                          : NULL;
+  char position;
+  if (scroll_bar) {
+    position = g_bar_manager.configs[scroll_bar->config].position;
+  } else if (bar_item) {
+    position = g_bar_manager.configs[bar_item->config].position;
+  } else if (popup_bar) {
+    position = g_bar_manager.configs[popup_bar->config].position;
+  } else {
+    position = bar_manager_active_config(&g_bar_manager)->position;
+  }
+  bool vertical = position == BAR_SIDE_LEFT
+                  || position == BAR_SIDE_RIGHT;
   // CGEventTypes.h: Axis1 is the vertical wheel, Axis2 the horizontal one.
   // Read the wheel along the bar's axis: a side bar takes the vertical wheel
   // (no horizontal gesture needed, CHANGELOG 2.30.0). A horizontal bar
@@ -227,24 +230,15 @@ static void event_mouse_scrolled(void* context) {
       = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW_APPROX);
   }
 
-  struct bar_item* bar_item = bar_manager_get_item_by_wid(&g_bar_manager,
-                                                          wid,
-                                                          NULL           );
-
-  if (!bar_item || bar_item->type == BAR_COMPONENT_GROUP) {
-    bar_item = bar_manager_get_item_by_point(&g_bar_manager, point, NULL);
-  }
-
   if (!bar_item) {
-    struct bar* bar = bar_manager_get_bar_by_wid(&g_bar_manager, wid);
-    if (bar) {
+    if (scroll_bar) {
       // Handle global mouse scrolled event
-      if (bar->mouse_over
+      if (scroll_bar->mouse_over
           && !bar_manager_mouse_over_any_popup(&g_bar_manager)) {
         bar_manager_handle_mouse_scrolled_global(&g_bar_manager,
                                                  scroll_delta
                                                  + g_scroll_info.delta,
-                                                 bar->adid,
+                                                 scroll_bar->adid,
                                                  modifier_keys           );
       }
 
@@ -252,15 +246,14 @@ static void event_mouse_scrolled(void* context) {
       return;
     }
 
-    struct popup* popup = bar_manager_get_popup_by_wid(&g_bar_manager, wid);
-    if (popup) {
+    if (scroll_popup) {
       // Handle global mouse scrolled event
-      if (popup->mouse_over
+      if (scroll_popup->mouse_over
           && !bar_manager_mouse_over_any_bar(&g_bar_manager)) {
         bar_manager_handle_mouse_scrolled_global(&g_bar_manager,
                                                  scroll_delta
                                                  + g_scroll_info.delta,
-                                                 popup->adid,
+                                                 scroll_popup->slot >= 1 ? (scroll_popup->slot - 1) / BAR_CONFIG_MAX + 1 : 0,
                                                  modifier_keys           );
       }
 
@@ -323,10 +316,10 @@ typedef void callback_type(void*);
 static callback_type* event_handler[] = {
   [APPLICATION_FRONT_SWITCHED] = event_application_front_switched,
   [SPACE_CHANGED]              = event_space_changed,
-  [DISPLAY_ADDED]              = event_display_added,
-  [DISPLAY_REMOVED]            = event_display_removed,
-  [DISPLAY_MOVED]              = event_display_moved,
-  [DISPLAY_RESIZED]            = event_display_resized,
+  [DISPLAY_ADDED]              = event_display_membership_changed,
+  [DISPLAY_REMOVED]            = event_display_membership_changed,
+  [DISPLAY_MOVED]              = event_display_membership_changed,
+  [DISPLAY_RESIZED]            = event_display_membership_changed,
   [DISPLAY_CHANGED]            = event_display_changed,
   [MOUSE_UP]                   = event_mouse_up,
   [MOUSE_DRAGGED]              = event_mouse_dragged,
@@ -354,7 +347,7 @@ static callback_type* event_handler[] = {
 };
 
 
-void event_execute(struct event* event) {
+static void event_execute(struct event* event) {
   if (!event) return;
   if (event->type < 0
       || event->type >= (enum event_type)(sizeof(event_handler)

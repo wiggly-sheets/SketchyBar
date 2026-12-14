@@ -2,12 +2,30 @@
 
 #import <AppKit/AppKit.h>
 
+static NSScreen* screen_for_display(uint32_t did) {
+  for (NSScreen* screen in [NSScreen screens]) {
+    NSNumber* screen_number = screen.deviceDescription[@"NSScreenNumber"];
+    if (screen_number && screen_number.unsignedIntValue == did) return screen;
+  }
+  return nil;
+}
+
+int display_nsscreen_top_safe_area_inset(uint32_t did) {
+  #if __MAC_OS_X_VERSION_MAX_ALLOWED >= 120000
+  if (__builtin_available(macos 12.0, *)) {
+    @autoreleasepool {
+      NSScreen* screen = screen_for_display(did);
+      if (screen) return (int)screen.safeAreaInsets.top;
+    }
+  }
+  #endif
+  return 0;
+}
+
 int display_nsscreen_top_inset(uint32_t did) {
   @autoreleasepool {
-    for (NSScreen* screen in [NSScreen screens]) {
-      NSNumber* screen_number = screen.deviceDescription[@"NSScreenNumber"];
-      if (!screen_number || screen_number.unsignedIntValue != did) continue;
-
+    NSScreen* screen = screen_for_display(did);
+    if (screen) {
       NSRect frame = screen.frame;
       NSRect visible_frame = screen.visibleFrame;
       CGFloat top_inset = NSMaxY(frame) - NSMaxY(visible_frame);
@@ -26,10 +44,8 @@ int display_nsscreen_top_inset(uint32_t did) {
 
 int display_nsscreen_bottom_inset(uint32_t did) {
   @autoreleasepool {
-    for (NSScreen* screen in [NSScreen screens]) {
-      NSNumber* screen_number = screen.deviceDescription[@"NSScreenNumber"];
-      if (!screen_number || screen_number.unsignedIntValue != did) continue;
-
+    NSScreen* screen = screen_for_display(did);
+    if (screen) {
       // visibleFrame leaves out whatever the Dock reserves, so a positive
       // bottom inset means the Dock sits at the bottom of this display.
       CGFloat bottom_inset = screen.visibleFrame.origin.y - screen.frame.origin.y;

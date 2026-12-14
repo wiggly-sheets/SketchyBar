@@ -42,6 +42,17 @@ static inline void* bar_array_remove_at(void* array, uint32_t index,
   return realloc(array, (size_t)(count - 1) * elem_size);
 }
 
+struct bar_config {
+  char position;
+  int label_rotation;
+  int margin;
+  uint32_t blur_radius;
+  uint32_t notch_width;
+  uint32_t notch_offset;
+  uint32_t notch_display_height;
+  struct background background;
+};
+
 struct bar_manager {
   CFRunLoopTimerRef clock;
   // Cursor-bridge poll while the pointer rests between a popup host and the
@@ -66,33 +77,29 @@ struct bar_manager {
   struct display_selection show_in_fullscreen;
 
   uint32_t displays;
-  char position;
-  // Degrees the bar items turn by on a side bar; 0 leaves them upright.
-  int label_rotation;
-
-  int margin;
-  uint32_t blur_radius;
-  uint32_t notch_width;
-  uint32_t notch_offset;
-  uint32_t notch_display_height;
+  struct bar_config configs[BAR_CONFIG_MAX];
+  uint32_t config_count;
+  uint32_t active_config;
   uint32_t active_adid;
   uint32_t space_change_adid;
 
   struct bar** bars;
   uint32_t bar_count;
-  uint32_t active_displays;
 
   struct bar_item** bar_items;
   struct bar_item default_item;
   uint32_t bar_item_count;
 
-  struct background background;
   struct custom_events custom_events;
 
   struct animator animator;
   struct tooltip tooltip;
   struct image current_artwork;
 };
+
+static inline struct bar_config* bar_manager_active_config(struct bar_manager* manager) {
+  return &manager->configs[manager->active_config];
+}
 
 void bar_manager_init(struct bar_manager* bar_manager);
 void bar_manager_begin(struct bar_manager* bar_manager);
@@ -106,15 +113,13 @@ void bar_manager_handle_notification(struct bar_manager* bar_manager, struct not
 void bar_manager_animator_refresh(struct bar_manager* bar_manager, uint64_t time);
 void bar_manager_update(struct bar_manager* bar_manager, bool forced);
 void bar_manager_update_space_components(struct bar_manager* bar_manager, bool forced);
-bool bar_manager_set_margin(struct bar_manager* bar_manager, int margin);
-bool bar_manager_set_y_offset(struct bar_manager* bar_manager, int y_offset);
-bool bar_manager_set_bar_height(struct bar_manager* bar_manager, int height);
-bool bar_manager_set_background_blur(struct bar_manager* bar_manager, uint32_t radius);
+bool bar_manager_set_margin(struct bar_config* cfg, int margin);
+bool bar_manager_set_y_offset(struct bar_config* cfg, int y_offset);
+bool bar_manager_set_bar_height(struct bar_config* cfg, int height);
+bool bar_manager_set_background_blur(struct bar_config* cfg, uint32_t radius);
 bool bar_manager_position_valid(char pos);
 bool bar_manager_set_position(struct bar_manager* bar_manager, char pos);
 bool bar_manager_set_label_rotation(struct bar_manager* bar_manager, int degrees);
-bool bar_manager_set_spaces(struct bar_manager* bar_manager, bool value);
-bool bar_manager_set_spaces_for_all_displays(struct bar_manager* bar_manager, bool value);
 bool bar_manager_set_displays(struct bar_manager* bar_manager, uint32_t displays);
 bool bar_manager_set_hidden(struct bar_manager* bar_manager, uint32_t sid, bool hidden);
 bool bar_manager_set_topmost(struct bar_manager* bar_manager, char level, uint32_t selector, bool topmost);
@@ -128,13 +133,15 @@ bool bar_manager_bar_belongs_on_space(struct bar_manager* bar_manager, struct ba
 uint32_t bar_manager_window_level(struct bar_manager* bar_manager, struct bar* bar);
 
 // Defined here (lifetime) and shared with display_layout.c.
-struct bar* bar_manager_create_bar(struct bar_manager* bar_manager, struct display_target target);
-void bar_manager_update_active_displays(struct bar_manager* bar_manager);
+void bar_manager_snapshot_hidden(struct bar_manager* bar_manager, bool* hide_all, uint32_t* adid_mask);
+void bar_manager_recompute_any_bar_hidden(struct bar_manager* bar_manager);
+struct bar* bar_manager_create_bar(struct bar_manager* bar_manager, struct display_target target, uint32_t config, bool hidden);
+void bar_manager_update_active_display(struct bar_manager* bar_manager);
 void bar_manager_reset_bar_association(struct bar_manager* bar_manager);
 
-bool bar_manager_set_notch_width(struct bar_manager* bar_manager, uint32_t width);
-bool bar_manager_set_notch_offset(struct bar_manager* bar_manager, uint32_t offset);
-bool bar_manager_set_notch_display_height(struct bar_manager* bar_manager, uint32_t offset);
+bool bar_manager_set_notch_width(struct bar_config* cfg, uint32_t width);
+bool bar_manager_set_notch_offset(struct bar_config* cfg, uint32_t offset);
+bool bar_manager_set_notch_display_height(struct bar_config* cfg, uint32_t offset);
 void bar_manager_sort(struct bar_manager* bar_manager, struct bar_item** ordering, uint32_t count);
 
 struct bar_item* bar_manager_get_item_by_point(struct bar_manager* bar_manager, CGPoint point, struct window** window_out);
@@ -144,6 +151,8 @@ struct bar_item* bar_manager_get_item_by_wid(struct bar_manager* bar_manager, ui
 struct popup* bar_manager_get_popup_by_wid(struct bar_manager* bar_manager, uint32_t wid);
 struct bar* bar_manager_get_bar_by_wid(struct bar_manager* bar_manager, uint32_t wid);
 struct bar* bar_manager_find_bar_by_adid(struct bar_manager* bar_manager, uint32_t adid);
+struct bar* bar_manager_find_bar(struct bar_manager* bar_manager, uint32_t adid, uint32_t config);
+struct bar* bar_manager_find_bar_by_slot(struct bar_manager* bar_manager, uint32_t slot);
 struct bar* bar_manager_tooltip_bar(struct bar_manager* bar_manager);
 int bar_manager_get_item_index_for_name(struct bar_manager* bar_manager, char* name);
 bool bar_manager_mouse_over_any_popup(struct bar_manager* bar_manager);
@@ -153,10 +162,6 @@ void bar_manager_freeze(struct bar_manager* bar_manager);
 void bar_manager_unfreeze(struct bar_manager* bar_manager);
 
 void bar_manager_display_changed(struct bar_manager* bar_manager);
-void bar_manager_display_resized(struct bar_manager* bar_manager, uint32_t did);
-void bar_manager_display_moved(struct bar_manager* bar_manager, uint32_t did);
-void bar_manager_display_removed(struct bar_manager* bar_manager, uint32_t did);
-void bar_manager_display_added(struct bar_manager* bar_manager, uint32_t did);
 void bar_manager_refresh(struct bar_manager* bar_manager, bool forced);
 void bar_manager_resize(struct bar_manager* bar_manager);
 
@@ -165,7 +170,6 @@ void bar_manager_clear_mouse_over(struct bar_manager* bar_manager);
 void bar_manager_handle_mouse_entered_global(struct bar_manager* bar_manager);
 void bar_manager_handle_mouse_exited_global(struct bar_manager* bar_manager);
 void bar_manager_handle_mouse_scrolled_global(struct bar_manager* bar_manager, int scroll_delta, uint32_t did, uint32_t modifier);
-void bar_manager_handle_mouse_entered(struct bar_manager* bar_manager, struct bar_item* bar_item, struct window* window);
 void bar_manager_handle_mouse_exited(struct bar_manager* bar_manager, struct bar_item* bar_item);
 void bar_manager_handle_front_app_switch(struct bar_manager* bar_manager, char* info);
 void bar_manager_handle_display_change(struct bar_manager* bar_manager);

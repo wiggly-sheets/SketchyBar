@@ -14,7 +14,7 @@ void popup_init(struct popup* popup, struct bar_item* host) {
   popup->anchor = (CGPoint){0, 0};
   popup->y_offset = 0;
   popup->chin = 0;
-  popup->adid = 0;
+  popup->slot = 0;
   popup->align = SLOT_LEFT;
   popup->blur_radius = 0;
   popup->topmost = true;
@@ -50,7 +50,7 @@ static void popup_order_windows(struct popup* popup) {
   windows_order_items(&popup->window,
                       popup->items,
                       popup->num_items,
-                      popup->adid,
+                      popup->slot,
                       level,
                       false);
 }
@@ -116,18 +116,19 @@ CGPoint popup_anchor_for_item(struct bar_item* item, CGRect host_frame, const st
 static void popup_calculate_bounds_pass(struct popup* popup, struct bar* bar, bool place, int depth);
 
 static void popup_anchor_nested_for_item(struct popup* popup, struct bar_item* bar_item, struct bar* bar, int depth) {
-  if (popup->adid != bar->adid) return;
+  if (popup->slot != bar_window_slot(bar)) return;
   // Place-pass recursion is depth-capped, so a corrupt host cycle cannot
   // overflow the stack even if one reaches the bounds pass.
   if (depth >= 64) return;
-  struct window* window = bar_item_get_window(bar_item, popup->adid);
+  struct window* window = bar_item_get_window(bar_item, popup->slot);
   if (!window) return;
 
   struct bar_geometry geometry = bar_manager_resolve_geometry(&g_bar_manager, bar);
-  // Nested popup cell_size is a minimum row height, so HEAD
-  // popup_calculate_popup_anchor_for_bar_item (git show HEAD:src/popup.c:96)
-  // always used window height here. The axis-based width cell size belongs
-  // only to the bar-item popup path in bar.c (HEAD bar.c:44-50).
+  // Nested popup cell_size is a minimum row height, so
+  // bar_calculate_popup_anchor_for_bar_item always used window
+  // height here. The axis-based width cell size belongs only to the
+  // bar-item popup path (bar_calculate_popup_anchor_for_bar_item in
+  // bar.c).
   CGFloat cell_size = window->frame.size.height;
   if (!bar_item->popup.overrides_cell_size)
     bar_item->popup.cell_size = (uint32_t)cell_size;
@@ -141,7 +142,7 @@ static void popup_anchor_nested_for_item(struct popup* popup, struct bar_item* b
                                          display_bounds(bar->did),
                                          bar_item->popup.background.bounds.size,
                                          bar_item->popup.align                  );
-  popup_set_anchor(&bar_item->popup, anchor, popup->adid);
+  popup_set_anchor(&bar_item->popup, anchor, popup->slot);
   // Re-bounds after anchoring, symmetric with the bar popup path in bar.c:
   // member frames above used the pre-anchor origin. Terminates at leaves
   // (each nesting level recurses once per drawing member, capped above).
@@ -260,7 +261,7 @@ static void popup_calculate_horizontal_bounds(struct popup* popup, struct bar* b
       }
 
       // Grid basis is row_cell_width whenever set, const or not (-1: no
-      // override, item const applies); intentional delta vs HEAD for the
+      // override, item const applies); intentional delta vs 0ca2f7e for the
       // cell_width+const combo, grid coherence wins. No item mutation.
       CGFloat width_override = -1;
       if (row_cell_width > 0)
@@ -284,13 +285,13 @@ static void popup_calculate_horizontal_bounds(struct popup* popup, struct bar* b
                             + bar_item->background.padding_left
                             + bar_item_get_length(bar_item, false));
 
-      if (place && popup->adid > 0) {
+      if (place && popup->slot > 0) {
         CGRect frame = {{popup->anchor.x + item_x,
                          popup->anchor.y + y},
                         {display_width,
                          item_height             }  };
 
-        window_set_frame(bar_item_get_window(bar_item, popup->adid), frame);
+        window_set_frame(bar_item_get_window(bar_item, popup->slot), frame);
       }
 
       if (place && bar_item->popup.drawing)
@@ -350,13 +351,13 @@ static void popup_calculate_bounds_pass(struct popup* popup, struct bar* bar, bo
                                                         (CGFloat)item_y      );
 
       uint32_t bar_item_display_length = bar_item_get_length(bar_item, true);
-      if (place && popup->adid > 0) {
+      if (place && popup->slot > 0) {
         CGRect frame = {{popup->anchor.x + item_x,
                          popup->anchor.y + y},
                         {bar_item_display_length,
                          item_height             }  };
 
-        window_set_frame(bar_item_get_window(bar_item, popup->adid), frame);
+        window_set_frame(bar_item_get_window(bar_item, popup->slot), frame);
       }
 
       if (place && bar_item->popup.drawing)
@@ -374,7 +375,7 @@ static void popup_calculate_bounds_pass(struct popup* popup, struct bar* bar, bo
   // Groups (brackets) — compute bounds for group background items. Place
   // only: group bounds feed window frames, never the popup size.
   for (int j = 0; place && j < popup->num_items; j++) {
-    if (popup->adid <= 0) break;
+    if (popup->slot <= 0) break;
     struct bar_item* bar_item = popup->items[j];
     if (!bar_item->drawing) continue;
     if (bar_item->type != BAR_COMPONENT_GROUP) continue;
@@ -391,7 +392,7 @@ static void popup_calculate_bounds_pass(struct popup* popup, struct bar* bar, bo
     group_calculate_bounds_ex(bar_item->group, bar, item_y, !popup->horizontal, true);
 
     window_set_frame(bar_item_get_window(bar_item->group->members[0],
-                                         popup->adid                 ),
+                                         popup->slot                 ),
                      bar_item->group->bounds                           );
   }
 
@@ -405,7 +406,7 @@ static void popup_calculate_bounds_pass(struct popup* popup, struct bar* bar, bo
                          popup->background.border_width
                          + popup->background.image.bounds.size.height / 2);
 
-  if (place && popup->adid > 0)
+  if (place && popup->slot > 0)
     window_set_frame(&popup->window, popup_get_frame(popup));
 }
 
@@ -465,6 +466,7 @@ void popup_add_item(struct popup* popup, struct bar_item* bar_item) {
                          sizeof(struct bar_item*)*popup->num_items);
   popup->items[popup->num_items - 1] = bar_item;
   bar_item->parent = popup->host;
+  bar_item->config = popup->host ? popup->host->config : bar_item->config;
   popup->needs_ordering = true;
   if (popup->num_items == 1){
     popup_draw(popup);
@@ -475,7 +477,7 @@ void popup_remove_item(struct popup* popup, struct bar_item* bar_item) {
   if (popup->num_items == 0 || !popup_contains_item(popup, bar_item))
     return;
   // A member that leaves keeps no parent link to this popup's host; stale
-  // parents corrupt hover resolution and the target-adid walk.
+  // parents corrupt hover resolution and the target-slot walk.
   if (bar_item->parent == popup->host) bar_item->parent = NULL;
   if (popup->num_items == 1) {
     free(popup->items);
@@ -496,24 +498,24 @@ void popup_remove_item(struct popup* popup, struct bar_item* bar_item) {
   popup->needs_ordering = true;
 }
 
-void popup_set_anchor(struct popup* popup, CGPoint anchor, uint32_t adid) {
+void popup_set_anchor(struct popup* popup, CGPoint anchor, uint32_t slot) {
   popup->anchor = anchor;
   popup->anchor.y += popup->y_offset;
 
-  if ((popup->adid != adid)) {
+  if ((popup->slot != slot)) {
     popup->needs_ordering = true;
     for (int i = 0; i < popup->num_items; i++) {
       bar_item_needs_update(popup->items[i]);
     }
   }
 
-  popup->adid = adid;
+  popup->slot = slot;
 }
 
-void popup_set_adid(struct popup* popup, uint32_t adid) {
-  if (popup->adid == adid) return;
+void popup_set_slot(struct popup* popup, uint32_t slot) {
+  if (popup->slot == slot) return;
 
-  popup->adid = adid;
+  popup->slot = slot;
   if (!popup->drawing) return;
 
   popup->needs_ordering = true;
@@ -529,7 +531,7 @@ void popup_clear_pointers(struct popup* popup) {
   popup->num_items = 0;
   popup->host = NULL;
   // Nulls clips/image pointers only (no free): required before inherit
-  // copies a fresh background over this popup (R5 dependency).
+  // copies a fresh background over this popup.
   background_clear_pointers(&popup->background);
   window_clear(&popup->window);
 }
@@ -538,14 +540,14 @@ bool popup_set_drawing(struct popup* popup, bool drawing) {
   if (popup->drawing == drawing) return false;
   if (!drawing) {
     popup_close_window(popup);
-    popup->adid = 0;
+    popup->slot = 0;
   }
   popup->drawing = drawing;
   return true;
 }
 
 void popup_draw(struct popup* popup) {
-  if (!popup->drawing || popup->adid < 1 || popup->num_items == 0) return;
+  if (!popup->drawing || popup->slot < 1 || popup->num_items == 0) return;
 
   windows_freeze();
   if (!popup->window.id) popup_create_window(popup);
@@ -574,16 +576,16 @@ void popup_draw(struct popup* popup) {
   }
 }
 
-void popup_change_space(struct popup* popup, uint64_t dsid, uint32_t adid) {
+void popup_change_space(struct popup* popup, uint64_t dsid, uint32_t slot) {
   for (int i = 0; i < popup->num_items; i++) {
     struct bar_item* bar_item = popup->items[i];
-    bar_item_change_space(bar_item, dsid, adid);
+    bar_item_change_space(bar_item, dsid, slot);
   }
 
-  // The popup window lives on popup->adid's display space only. A space
+  // The popup window lives on popup->slot's display space only. A space
   // change on another display (bar_change_space loops every item) must
-  // not drag it there; member windows above still track the param adid.
-  if (popup->drawing && popup->adid == adid) {
+  // not drag it there; member windows above still track the param slot.
+  if (popup->drawing && popup->slot == slot) {
     window_send_to_space(&popup->window, dsid);
   }
 }

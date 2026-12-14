@@ -1,9 +1,7 @@
 #include "display_selection.h"
 #include "bar_manager.h"
 #include "display.h"
-
-// Same declaration bar_manager.c carried before the move.
-extern int workspace_display_notch_height(uint32_t did);
+#include "workspace.h"
 
 uint32_t display_selector_parse(struct token token, bool* error) {
   *error = false;
@@ -19,8 +17,8 @@ uint32_t display_selector_parse(struct token token, bool* error) {
   for (uint32_t i = 0; i < count; i++) {
     if (strcmp(list[i], ARGUMENT_DISPLAY_ALL) == 0
         || strcmp(list[i], ARGUMENT_COMMON_VAL_ON) == 0) {
-      // "on" is serialize compat: HEAD printed "on" for pure-all selections
-      // (query output; HEAD parse rejected it, HEAD re-apply went through
+      // "on" is serialize compat: 0ca2f7e printed "on" for pure-all selections
+      // (query output; 0ca2f7e parse rejected it, 0ca2f7e re-apply went through
       // the topmost property token with the default ALL selector). Shared
       // parse now maps on -> ALL, so --display on and bar display=on also
       // mean all (previously rejected); no caller depended on rejecting it.
@@ -80,7 +78,7 @@ uint32_t display_selector_resolve(uint32_t selector, struct bar_manager* bar_man
   return resolved;
 }
 
-// Clears keyword bits (never "all", matching HEAD display_selector_without)
+// Clears keyword bits (never "all", matching 0ca2f7e display_selector_without)
 // that name a display the resolved index mask also names, so an opposite
 // scoped write wins for that display however it was spelled. A keyword can
 // name several bars (NOTCHED; MAIN is unique), and those bars hold no index
@@ -118,9 +116,9 @@ bool display_selection_equal(struct display_selection* a, struct display_selecti
 }
 
 // Index bits apply to the named displays; keywords are stored as keywords
-// and matched dynamically per bar (HEAD semantics), so later-created bars
+// and matched dynamically per bar (0ca2f7e semantics), so later-created bars
 // and main/notched remaps inherit the selection. An "all" selector replaces
-// the whole selection, as in HEAD, so a bare property=off still clears
+// the whole selection, as in 0ca2f7e, so a bare property=off still clears
 // every display. Scoped opposite writes clear overlapping entries so the
 // last write for a display wins however it was spelled.
 // Per-keyword phantom clear: a MAIN/NOTCHED bit in the write whose keyword
@@ -150,29 +148,21 @@ void display_selection_apply(struct bar_manager* bar_manager, struct display_sel
     return;
   }
 
-  if (enable) {
-    selection->enabled |= indices;
-    selection->enabled_keywords |= keywords;
-    selection->disabled &= ~resolved;
-    display_keywords_clear_overlapping(bar_manager,
-                                       &selection->disabled_keywords,
-                                       &selection->disabled,
-                                       resolved                       );
-    display_phantom_keywords_clear(bar_manager,
-                                     &selection->disabled_keywords,
-                                     keywords                       );
-  } else {
-    selection->disabled |= indices;
-    selection->disabled_keywords |= keywords;
-    selection->enabled &= ~resolved;
-    display_keywords_clear_overlapping(bar_manager,
-                                       &selection->enabled_keywords,
-                                       &selection->enabled,
-                                       resolved                      );
-    display_phantom_keywords_clear(bar_manager,
-                                     &selection->enabled_keywords,
-                                     keywords                      );
-  }
+  uint32_t* add_indices = enable ? &selection->enabled : &selection->disabled;
+  uint32_t* add_keywords = enable ? &selection->enabled_keywords : &selection->disabled_keywords;
+  uint32_t* remove_indices = enable ? &selection->disabled : &selection->enabled;
+  uint32_t* remove_keywords = enable ? &selection->disabled_keywords : &selection->enabled_keywords;
+
+  *add_indices |= indices;
+  *add_keywords |= keywords;
+  *remove_indices &= ~resolved;
+  display_keywords_clear_overlapping(bar_manager,
+                                     remove_keywords,
+                                     remove_indices,
+                                     resolved         );
+  display_phantom_keywords_clear(bar_manager,
+                                   remove_keywords,
+                                   keywords         );
 }
 
 bool display_selection_matches(struct display_selection* selection, struct bar* bar) {
@@ -238,14 +228,14 @@ static size_t display_selector_append(uint32_t selector, const char* prefix, cha
 }
 
 // Serialize format: "off" only when nothing is enabled; "on" for the pure
-// all-enabled case (HEAD compat, storage enabled_keywords==ALL with no
+// all-enabled case (0ca2f7e compat, storage enabled_keywords==ALL with no
 // indices and nothing disabled). Otherwise enabled keywords print first,
-// then enabled indices ("all,1" is unambiguous storage, not HEAD's
+// then enabled indices ("all,1" is unambiguous storage, not 0ca2f7e's
 // mixed-space masks); disabled entries follow with a "!" prefix, keywords
 // first as well. The enabled side round-trips through
 // display_selector_parse + apply. "!" disabled entries are query-output
 // only: parse returns a single selector mask and cannot express a disabled
-// side. HEAD-identical limitation (HEAD printed !disabled entries its
+// side. 0ca2f7e-identical limitation (0ca2f7e printed !disabled entries its
 // parse never accepted); not a regression.
 void display_selection_format(struct display_selection* selection, char* buffer, size_t length) {
   if (length == 0) return;

@@ -21,10 +21,6 @@ static void animation_destroy(struct animation* animation) {
   if (animation) free(animation);
 }
 
-static void animation_lock(struct animation* animation) {
-  animation->locked = true;
-}
-
 void animation_setup(struct animation* animation, void* target, animator_function* update_function, int initial_value, int final_value, uint32_t duration, char interp_function) {
   // The animation duration is represented as a frame count equivalent on a
   // 60Hz display. E.g. 120frames = 2 seconds
@@ -156,7 +152,7 @@ void animator_destroy_display_link(struct animator* animator) {
 
 void animator_lock(struct animator* animator) {
   for (int i = 0; i < animator->animation_count; i++) {
-     animation_lock(animator->animations[i]);
+     animator->animations[i]->locked = true;
   }
 }
 

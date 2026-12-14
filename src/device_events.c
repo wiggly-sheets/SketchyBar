@@ -21,56 +21,34 @@ void bar_manager_handle_volume_change(struct bar_manager* bar_manager, struct vo
   env_vars_destroy(&env_vars);
 }
 
-void bar_manager_handle_wifi_change(struct bar_manager* bar_manager, char* ssid) {
+static void trigger_info_event(struct bar_manager* bar_manager, char* command, char* info) {
   struct env_vars env_vars;
   env_vars_init(&env_vars);
-  env_vars_set(&env_vars, string_copy("INFO"), string_copy(ssid));
-  bar_manager_custom_events_trigger(bar_manager,
-                                    COMMAND_SUBSCRIBE_WIFI_CHANGE,
-                                    &env_vars                     );
+  env_vars_set(&env_vars, string_copy("INFO"), info);
+  bar_manager_custom_events_trigger(bar_manager, command, &env_vars);
   env_vars_destroy(&env_vars);
+}
+
+void bar_manager_handle_wifi_change(struct bar_manager* bar_manager, char* ssid) {
+  trigger_info_event(bar_manager, COMMAND_SUBSCRIBE_WIFI_CHANGE, string_copy(ssid));
 }
 
 void bar_manager_handle_brightness_change(struct bar_manager* bar_manager, float brightness) {
-  struct env_vars env_vars;
-  env_vars_init(&env_vars);
   char brightness_str[16];
   snprintf(brightness_str, 16, "%d", (int)(brightness*100. + 0.5));
-  env_vars_set(&env_vars, string_copy("INFO"), string_copy(brightness_str));
-  bar_manager_custom_events_trigger(bar_manager,
-                                    COMMAND_SUBSCRIBE_BRIGHTNESS_CHANGE,
-                                    &env_vars                           );
-  env_vars_destroy(&env_vars);
+  trigger_info_event(bar_manager, COMMAND_SUBSCRIBE_BRIGHTNESS_CHANGE, string_copy(brightness_str));
 }
 
 void bar_manager_handle_power_source_change(struct bar_manager* bar_manager, char* state) {
-  struct env_vars env_vars;
-  env_vars_init(&env_vars);
-  env_vars_set(&env_vars, string_copy("INFO"), string_copy(state));
-  bar_manager_custom_events_trigger(bar_manager,
-                                    COMMAND_SUBSCRIBE_POWER_SOURCE_CHANGE,
-                                    &env_vars                             );
-  env_vars_destroy(&env_vars);
+  trigger_info_event(bar_manager, COMMAND_SUBSCRIBE_POWER_SOURCE_CHANGE, string_copy(state));
 }
 
 void bar_manager_handle_battery_change(struct bar_manager* bar_manager, char* state) {
-  struct env_vars env_vars;
-  env_vars_init(&env_vars);
-  env_vars_set(&env_vars, string_copy("INFO"), string_copy(state));
-  bar_manager_custom_events_trigger(bar_manager,
-                                    COMMAND_SUBSCRIBE_BATTERY_CHANGE,
-                                    &env_vars                             );
-  env_vars_destroy(&env_vars);
+  trigger_info_event(bar_manager, COMMAND_SUBSCRIBE_BATTERY_CHANGE, string_copy(state));
 }
 
 void bar_manager_handle_media_change(struct bar_manager* bar_manager, char* info) {
-  struct env_vars env_vars;
-  env_vars_init(&env_vars);
-  env_vars_set(&env_vars, string_copy("INFO"), string_copy(info));
-  bar_manager_custom_events_trigger(bar_manager,
-                                    COMMAND_SUBSCRIBE_MEDIA_CHANGE,
-                                    &env_vars                      );
-  env_vars_destroy(&env_vars);
+  trigger_info_event(bar_manager, COMMAND_SUBSCRIBE_MEDIA_CHANGE, string_copy(info));
 }
 
 void bar_manager_handle_media_cover_change(struct bar_manager* bar_manager, CGImageRef image) {
@@ -84,4 +62,24 @@ void bar_manager_handle_media_cover_change(struct bar_manager* bar_manager, CGIm
   }
 
   if (needs_refresh) bar_manager_refresh(bar_manager, false);
+}
+
+void bar_manager_handle_front_app_switch(struct bar_manager* bar_manager, char* info) {
+  struct env_vars env_vars;
+  env_vars_init(&env_vars);
+  if (info) env_vars_set(&env_vars, string_copy("INFO"), info);
+  bar_manager_custom_events_trigger(bar_manager,
+                                    COMMAND_SUBSCRIBE_FRONT_APP_SWITCHED,
+                                    &env_vars                            );
+  env_vars_destroy(&env_vars);
+}
+
+void bar_manager_handle_space_windows_change(struct bar_manager* bar_manager, char* info) {
+  struct env_vars env_vars;
+  env_vars_init(&env_vars);
+  if (info) env_vars_set(&env_vars, string_copy("INFO"), string_copy(info));
+  bar_manager_custom_events_trigger(bar_manager,
+                                    COMMAND_SUBSCRIBE_SPACE_WINDOWS_CHANGE,
+                                    &env_vars                              );
+  env_vars_destroy(&env_vars);
 }
