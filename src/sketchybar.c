@@ -52,12 +52,12 @@ CFTypeRef g_transaction;
 int g_space_management_mode;
 
 struct bar_manager g_bar_manager;
-struct mach_server g_mach_server;
+static struct mach_server g_mach_server;
 void *g_workspace_context;
 
 char g_name[256];
 char g_config_file[4096];
-char g_lock_file[MAXLEN];
+static char g_lock_file[MAXLEN];
 bool g_volume_events;
 bool g_brightness_events;
 int64_t g_disable_capture = 0;
@@ -158,7 +158,7 @@ static inline void init_misc_settings(void) {
 }
 #pragma clang diagnostic pop
 
-static void load_symbols() {
+static void load_symbols(void) {
   if (__builtin_available(macOS 26.0, *)) {
     void* lib = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY | RTLD_LOCAL);
     if (lib) {

@@ -1,6 +1,7 @@
 #include <limits.h>
 #include "bar_manager.h"
 #include "misc/helpers.h"
+#include "bar_property.h"
 
 extern struct bar_manager g_bar_manager;
 
@@ -28,7 +29,7 @@ bool handle_bar_display_property(FILE* rsp, struct token display) {
     // to any other effective token (index bits, all, or notched) is
     // rejected below instead of silently dropping main. all+index is
     // fine (UINT32_MAX already includes main), main alone and duplicate
-    // main,main are fine. Single tokens keep exact HEAD parity:
+    // main,main are fine. Single tokens map directly:
     // all -> DISPLAY_ALL_PATTERN, main -> DISPLAY_MAIN_PATTERN (0),
     // N -> 1u << (N - 1), notched -> resolved index bit or error below.
     // Notched resolves against the live bars; when no notched bar exists

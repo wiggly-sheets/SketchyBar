@@ -122,19 +122,23 @@ static inline void env_vars_destroy(struct env_vars* env_vars) {
     free(env_vars->vars[i]);
   }
   free(env_vars->vars);
+  env_vars_init(env_vars);
 }
 
-static inline char* env_vars_copy_string(char* string) {
-  if (!string) return NULL;
-  char* copy = malloc(strlen(string) + 1);
-  if (!copy) return NULL;
-  strcpy(copy, string);
-  return copy;
+static inline char *string_copy(char *s) {
+  int length = strlen(s);
+  char *result = malloc(length + 1);
+  if (!result) return NULL;
+
+  memcpy(result, s, length);
+  result[length] = '\0';
+  return result;
 }
 
-// Precondition: dest must already be empty/cleared (vars NULL, count 0);
-// env_vars_copy does not free dest contents, matching the other *_copy
-// helpers. Deep-copies every key/value so dest owns its strings (freed by
+// env_vars_set overwrites any existing entry with the same key, so dest
+// need not be empty first; env_vars_copy does not free other dest
+// contents, matching the other *_copy helpers. Deep-copies every
+// key/value so dest owns its strings (freed by
 // env_vars_destroy); entries with a NULL key cannot be keyed in dest and
 // are skipped, NULL values are preserved as NULL.
 static inline void env_vars_copy(struct env_vars* env_vars,
@@ -142,7 +146,7 @@ static inline void env_vars_copy(struct env_vars* env_vars,
   for (int i = 0; i < source->count; i++) {
     if (!source->vars[i]->key) continue;
     env_vars_set(env_vars,
-                 env_vars_copy_string(source->vars[i]->key),
-                 env_vars_copy_string(source->vars[i]->value));
+                 string_copy(source->vars[i]->key),
+                 source->vars[i]->value ? string_copy(source->vars[i]->value) : NULL);
   }
 }

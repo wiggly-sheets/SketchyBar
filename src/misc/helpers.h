@@ -2,6 +2,7 @@
 #include <CoreFoundation/CoreFoundation.h>
 #include <CoreGraphics/CoreGraphics.h>
 #include <ApplicationServices/ApplicationServices.h>
+#include <errno.h>
 #include <stdint.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -20,12 +21,7 @@
 #define FORK_TIMEOUT 60
 
 extern int g_connection;
-
-struct signal_args {
-  struct env_vars env_vars;
-  void *entity;
-  void *param1;
-};
+extern int g_space_management_mode;
 
 static CGPoint g_nirvana = {-9999, -9999};
 
@@ -41,7 +37,7 @@ struct notification {
   char* info;
 };
 
-static inline struct notification* notification_create() {
+static inline struct notification* notification_create(void) {
   struct notification* notification = malloc(sizeof(struct notification));
   memset(notification, 0, sizeof(struct notification));
   return notification;
@@ -170,42 +166,11 @@ static inline char* indent_deeper(const char* indent) {
   return result;
 }
 
-struct subdomain_entry {
-  const char* name;
-  bool (*handler)(FILE* rsp, const char* property, char* message, void* context);
-  void* context;
-};
-
-// Splits property at the first '.', finds the entry whose name matches the
-// key, and calls its handler with the remainder (everything after the dot,
-// or "" when there is no dot). Returns the handler's result, or false if no
-// entry matches. Does not modify property.
-static inline bool dispatch_subdomain(FILE* rsp,
-                                      const char* property,
-                                      char* message,
-                                      const struct subdomain_entry* table,
-                                      size_t count) {
-  if (!property || !table) return false;
-  const char* dot = strchr(property, '.');
-  size_t key_length = dot ? (size_t)(dot - property) : strlen(property);
-  const char* remainder = dot ? dot + 1 : "";
-  for (size_t i = 0; i < count; i++) {
-    if (!table[i].name || !table[i].handler) continue;
-    if (strlen(table[i].name) == key_length
-        && strncmp(table[i].name, property, key_length) == 0) {
-      return table[i].handler(rsp, remainder, message, table[i].context);
-    }
-  }
-  return false;
-}
-
 // Parser-table variant: handlers are the components' existing parse
 // functions (component, rsp, property token, message), so tables can point
 // straight at them with a void* component instead of identity wrappers.
 // Returns whether an entry matched; *result receives the parser's return
 // value, keeping "no match" distinct from "matched, nothing changed".
-// dispatch_subdomain above stays for callers whose handlers do not have
-// the parser signature.
 typedef bool (*subdomain_parser)(void* component, FILE* rsp, struct token property, char* message);
 
 struct subdomain_parser_entry {
@@ -235,11 +200,6 @@ static inline bool dispatch_subdomain_parsers(FILE* rsp,
   }
   return false;
 }
-
-// Implemented in bar_property.c; declared here so both the defining TU
-// and message.c check the signatures against one declaration.
-bool handle_bar_display_property(FILE* rsp, struct token display_token);
-bool handle_bar_label_rotation_property(FILE* rsp, struct token token);
 
 static inline void pack_key_value_pair(char* cursor, struct key_value_pair* key_value_pair) {
   uint32_t key_len = strlen(key_value_pair->key);
@@ -333,10 +293,6 @@ static inline char *token_to_string(struct token token) {
   return result;
 }
 
-static inline struct token token_from_cstr(const char* text) {
-  return (struct token){ (char*)text, strlen(text) };
-}
-
 static inline uint32_t token_to_uint32t(struct token token) {
   char buffer[token.length + 1];
   memcpy(buffer, token.text, token.length);
@@ -366,56 +322,25 @@ static inline bool float_is_finite(float value) {
   return (bits & 0x7fffffffu) < 0x7f800000u;
 }
 
+// Double counterpart of float_is_finite for symbol variable values:
+// isfinite may fold under -ffast-math.
+static inline bool double_is_finite(double value) {
+  uint64_t bits;
+  memcpy(&bits, &value, sizeof bits);
+  return (bits & 0x7fffffffffffffffULL) < 0x7ff0000000000000ULL;
+}
+
 static inline bool token_to_int64(struct token token, int64_t* out) {
-  if (!token.text || token.length == 0) return false;
+  char buffer[token.length + 1];
+  memcpy(buffer, token.text, token.length);
+  buffer[token.length] = '\0';
 
-  const char* text = token.text;
-  uint32_t length = token.length;
-  uint32_t i = 0;
-  bool negative = false;
-  if (text[i] == '-' || text[i] == '+') {
-    negative = text[i] == '-';
-    i++;
-    if (i >= length) return false;
-  }
+  errno = 0;
+  char* end = NULL;
+  int64_t value = strtoll(buffer, &end, 0);
+  if (errno == ERANGE || end == buffer || *end != '\0') return false;
 
-  uint32_t base = 10;
-  if (text[i] == '0' && i + 2 < length
-      && (text[i + 1] == 'x' || text[i + 1] == 'X')) {
-    char after = text[i + 2];
-    bool hex_digit = (after >= '0' && after <= '9')
-                     || (after >= 'a' && after <= 'f')
-                     || (after >= 'A' && after <= 'F');
-    if (hex_digit) {
-      base = 16;
-      i += 2;
-    }
-  } else if (text[i] == '0' && i + 1 < length) {
-    base = 8;
-  }
-
-  uint64_t limit = negative ? (uint64_t)INT64_MAX + 1u : (uint64_t)INT64_MAX;
-  uint64_t value = 0;
-  bool any_digit = false;
-  for (; i < length; i++) {
-    char c = text[i];
-    uint32_t digit;
-    if (c >= '0' && c <= '9') digit = (uint32_t)(c - '0');
-    else if (c >= 'a' && c <= 'z') digit = (uint32_t)(c - 'a' + 10);
-    else if (c >= 'A' && c <= 'Z') digit = (uint32_t)(c - 'A' + 10);
-    else return false;
-    if (digit >= base) return false;
-    if (value > (limit - digit) / base) return false;
-    value = value * base + digit;
-    any_digit = true;
-  }
-  if (!any_digit) return false;
-
-  if (negative) {
-    *out = value == (uint64_t)INT64_MAX + 1u ? INT64_MIN : -(int64_t)value;
-  } else {
-    *out = (int64_t)value;
-  }
+  *out = value;
   return true;
 }
 
@@ -467,8 +392,8 @@ static inline uint32_t get_set_bit_position(uint32_t mask) {
 static inline CGFloat clamp_corner_radius(CGFloat radius, CGSize size) {
   CGFloat clamped = min(radius, min(size.width, size.height) / 2.f);
   if (clamped < 0) clamped = 0;
-  // Truncate to uint32 for parity with HEAD, whose uint32_t corner_radius
-  // assignment truncated the size/2 clamp (fractional .5 was dropped).
+  // Truncate to uint32: corner_radius is uint32_t, so assigning the
+  // size/2 clamp truncates it (fractional .5 is dropped).
   return (CGFloat)(uint32_t)clamped;
 }
 
@@ -484,40 +409,9 @@ static inline void clip_rect(CGContextRef context, CGRect region, float clip, ui
   CFRelease(path);
 }
 
-static inline CGRect cgrect_mirror_y(CGRect rect, float y) {
-  CGRect mirrored_rect = rect;
-  mirrored_rect.origin.y = 2*y - rect.origin.y;
-  return mirrored_rect;
-}
-
 static inline bool cgrect_contains_point(CGRect* r, CGPoint* p) {
   return p->x >= r->origin.x && p->x <= r->origin.x + r->size.width &&
          p->y >= r->origin.y && p->y <= r->origin.y + r->size.height;
-}
-
-static inline char *string_escape_quote(char *s) {
-  if (!s) return NULL;
-
-  char *cursor = s;
-  int num_quotes = 0;
-
-  while (*cursor) {
-    if (*cursor == '"') ++num_quotes;
-    ++cursor;
-  }
-
-  if (!num_quotes) return NULL;
-
-  int size_in_bytes = (int)(cursor - s) + num_quotes;
-  char *result = malloc(sizeof(char) * (size_in_bytes+1));
-  result[size_in_bytes] = '\0';
-
-  for (char *dst = result, *cursor = s; *cursor; ++cursor) {
-    if (*cursor == '"') *dst++ = '\\';
-    *dst++ = *cursor;
-  }
-
-  return result;
 }
 
 static inline CFArrayRef cfarray_of_cfnumbers(void *values, size_t size, int count, CFNumberType type) {
@@ -546,16 +440,6 @@ static inline char *cfstring_copy(CFStringRef string) {
     result = NULL;
   }
 
-  return result;
-}
-
-static inline char *string_copy(char *s) {
-  int length = strlen(s);
-  char *result = malloc(length + 1);
-  if (!result) return NULL;
-
-  memcpy(result, s, length);
-  result[length] = '\0';
   return result;
 }
 
@@ -629,13 +513,20 @@ static inline bool fork_exec(char *command, struct env_vars* env_vars) {
 }
 #pragma clang diagnostic pop
 
-static inline int mission_control_index(uint64_t sid) {
-  uint64_t result = 0;
+static inline void dsid_lookup_by_sid(uint64_t sid,
+                                      uint64_t* dsid_by_ordinal,
+                                      uint64_t* dsid_by_id,
+                                      int* index_by_id) {
+  *dsid_by_ordinal = 0;
+  *dsid_by_id = 0;
+  *index_by_id = 0;
   int desktop_cnt = 1;
+  bool matched_ordinal = false;
+  bool matched_id = false;
 
   // WindowServer answers nothing while it reconfigures displays or wakes.
   CFArrayRef display_spaces_ref = SLSCopyManagedDisplaySpaces(g_connection);
-  if (!display_spaces_ref) return 0;
+  if (!display_spaces_ref) return;
   int display_spaces_count = CFArrayGetCount(display_spaces_ref);
 
   for (int i = 0; i < display_spaces_count; ++i) {
@@ -651,52 +542,41 @@ static inline int mission_control_index(uint64_t sid) {
         ++desktop_cnt;
         continue;
       }
-      CFNumberGetValue(sid_ref, CFNumberGetType(sid_ref), &result);
-      if (sid == result) goto out;
+      uint64_t id64 = 0;
+      CFNumberGetValue(sid_ref, CFNumberGetType(sid_ref), &id64);
+      if (sid == id64) {
+        *dsid_by_id = id64;
+        *index_by_id = desktop_cnt;
+        matched_id = true;
+      }
+      if (sid == (uint64_t)desktop_cnt) {
+        *dsid_by_ordinal = id64;
+        matched_ordinal = true;
+      }
+      if (matched_id && matched_ordinal) goto out;
 
       ++desktop_cnt;
     }
   }
 
-  desktop_cnt = 0;
 out:
   CFRelease(display_spaces_ref);
-  return desktop_cnt;
+}
+
+static inline int mission_control_index(uint64_t sid) {
+  uint64_t dsid_by_ordinal;
+  uint64_t dsid_by_id;
+  int index_by_id;
+  dsid_lookup_by_sid(sid, &dsid_by_ordinal, &dsid_by_id, &index_by_id);
+  return index_by_id;
 }
 
 static inline uint64_t dsid_from_sid(uint32_t sid) {
-  uint64_t result = 0;
-  int desktop_cnt = 1;
-
-  // WindowServer answers nothing while it reconfigures displays or wakes.
-  CFArrayRef display_spaces_ref = SLSCopyManagedDisplaySpaces(g_connection);
-  if (!display_spaces_ref) return 0;
-  int display_spaces_count = CFArrayGetCount(display_spaces_ref);
-
-  for (int i = 0; i < display_spaces_count; ++i) {
-    CFDictionaryRef display_ref = CFArrayGetValueAtIndex(display_spaces_ref, i);
-    CFArrayRef spaces_ref = CFDictionaryGetValue(display_ref, CFSTR("Spaces"));
-    if (!spaces_ref) continue;
-    int spaces_count = CFArrayGetCount(spaces_ref);
-
-    for (int j = 0; j < spaces_count; ++j) {
-      CFDictionaryRef space_ref = CFArrayGetValueAtIndex(spaces_ref, j);
-      CFNumberRef sid_ref = CFDictionaryGetValue(space_ref, CFSTR("id64"));
-      if (!sid_ref) {
-        ++desktop_cnt;
-        continue;
-      }
-      CFNumberGetValue(sid_ref, CFNumberGetType(sid_ref), &result);
-      if (sid == desktop_cnt) goto out;
-
-      ++desktop_cnt;
-    }
-  }
-
-  result = 0;
-out:
-  CFRelease(display_spaces_ref);
-  return result;
+  uint64_t dsid_by_ordinal;
+  uint64_t dsid_by_id;
+  int index_by_id;
+  dsid_lookup_by_sid(sid, &dsid_by_ordinal, &dsid_by_id, &index_by_id);
+  return dsid_by_ordinal;
 }
 
 static inline CGImageRef space_capture(uint32_t sid) {
