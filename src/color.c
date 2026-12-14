@@ -24,22 +24,22 @@ bool color_set_hex(struct color* color, uint32_t hex) {
   return color_update_hex(color);
 }
 
-bool color_set_alpha(struct color* color, float alpha) {
+static bool color_set_alpha(struct color* color, float alpha) {
   color->a = clamp(alpha, 0.f, 1.f);
   return color_update_hex(color);
 }
 
-bool color_set_r(struct color* color, float red) {
+static bool color_set_r(struct color* color, float red) {
   color->r = clamp(red, 0.f, 1.f);
   return color_update_hex(color);
 }
 
-bool color_set_g(struct color* color, float green) {
+static bool color_set_g(struct color* color, float green) {
   color->g = clamp(green, 0.f, 1.f);
   return color_update_hex(color);
 }
 
-bool color_set_b(struct color* color, float blue) {
+static bool color_set_b(struct color* color, float blue) {
   color->b = clamp(blue, 0.f, 1.f);
   return color_update_hex(color);
 }

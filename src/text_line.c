@@ -35,28 +35,37 @@ static CFAttributedStringRef text_line_attributed_string(struct font* font, char
   return attr_string;
 }
 
-bool text_line_install(struct text_line* line, CFAttributedStringRef attr_string) {
-  if (!attr_string) return false;
+void text_line_release(struct text_line* line) {
   if (line->line) CFRelease(line->line);
   line->line = NULL;
   if (line->attributed_string) CFRelease(line->attributed_string);
+  line->attributed_string = NULL;
+}
+
+bool text_line_install(struct text_line* line, CFAttributedStringRef attr_string) {
+  if (!attr_string) return false;
+  text_line_release(line);
   line->attributed_string = attr_string;
   line->line = CTLineCreateWithAttributedString(attr_string);
   if (!line->line) {
-    CFRelease(line->attributed_string);
-    line->attributed_string = NULL;
+    text_line_release(line);
     return false;
   }
   return true;
 }
 
+void text_line_reset_geometry(struct text_line* line, CGRect* bounds, float* width, float* advance) {
+  line->ascent = 0;
+  line->descent = 0;
+  *bounds = CGRectZero;
+  *width = 0.f;
+  *advance = 0.f;
+}
+
 bool text_line_prepare(struct text_line* line, struct font* font, const char* string) {
   (void)font_ensure_current(font);
 
-  if (line->line) CFRelease(line->line);
-  line->line = NULL;
-  if (line->attributed_string) CFRelease(line->attributed_string);
-  line->attributed_string = NULL;
+  text_line_release(line);
   line->ascent = 0;
   line->descent = 0;
 
@@ -69,16 +78,10 @@ bool text_line_prepare(struct text_line* line, struct font* font, const char* st
   return text_line_install(line, attr_string);
 }
 
-static uint32_t text_saturating_uint32(CGFloat value) {
-  if (!(value > 0)) return 0;
-  if (value >= (CGFloat)UINT32_MAX) return UINT32_MAX;
-  return (uint32_t)value;
-}
-
 static int32_t text_saturating_int32(CGFloat value) {
-  if (value != value) return 0;
   if (value <= (CGFloat)INT32_MIN) return INT32_MIN;
   if (value >= (CGFloat)INT32_MAX) return INT32_MAX;
+  if (!double_is_finite(value)) return 0;
   return (int32_t)value;
 }
 

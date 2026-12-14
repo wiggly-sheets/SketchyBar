@@ -87,9 +87,9 @@ CFAttributedStringRef text_markup_create_attributed_string(struct text* text) {
             int remaining = nparams - i - 2;
             if (remaining >= 3) {
               color_init(&current, 0xff000000u
-                                   | ((uint32_t)(params[i + 2] > 255 ? 255 : params[i + 2])) << 16
-                                   | ((uint32_t)(params[i + 3] > 255 ? 255 : params[i + 3])) << 8
-                                   | ((uint32_t)(params[i + 4] > 255 ? 255 : params[i + 4])));
+                                   | ((uint32_t)min(params[i + 2], 255)) << 16
+                                   | ((uint32_t)min(params[i + 3], 255)) << 8
+                                   | ((uint32_t)min(params[i + 4], 255)));
               current_explicit = true;
               i += 5;
             } else break;

@@ -36,13 +36,13 @@ void image_init(struct image* image) {
   color_init(&image->border_color, 0xcccccccc);
 }
 
-bool image_set_enabled(struct image* image, bool enabled) {
+static bool image_set_enabled(struct image* image, bool enabled) {
   if (image->enabled == enabled) return false;
   image->enabled = enabled;
   return true;
 }
 
-bool image_set_link(struct image* image, struct image* link) {
+static bool image_set_link(struct image* image, struct image* link) {
   if (image->link == link) return false;
   image->link = link;
   if (link) image->enabled = true;
@@ -227,21 +227,24 @@ static bool image_data_equals(struct image* image, CFDataRef new_data_ref) {
   return equals;
 }
 
-// Precondition: dest must already be destroyed/cleared; image_copy does not free dest contents, matching text_copy/badge_copy.
-void image_copy(struct image* image, CGImageRef source) {
-  if (source) image->image_ref = CGImageCreateCopy(source);
-}
-
 void image_copy_state(struct image* image, struct image* source) {
   if (image == source) return;
   if (image->path) free(image->path);
-  image->path = source->path ? string_copy(source->path) : NULL;
   if (image->symbol_name) free(image->symbol_name);
-  image->symbol_name = source->symbol_name ? string_copy(source->symbol_name) : NULL;
-  // Borrowed, never released: media artwork points at g_bar_manager.current_artwork,
-  // which outlives every item that draws it.
-  image->link = source->link;
+  if (image->image_ref) CFRelease(image->image_ref);
   if (image->data_ref) CFRelease(image->data_ref);
+  *image = *source;
+  image->path = NULL;
+  image->symbol_name = NULL;
+  image->image_ref = NULL;
+  image->data_ref = NULL;
+  // link stays as copied: borrowed, never released. Media artwork points
+  // at g_bar_manager.current_artwork, which outlives every item that draws it.
+  image->image_ref = source->image_ref
+                     ? CGImageCreateCopy(source->image_ref)
+                     : NULL;
+  if (source->path) image->path = string_copy(source->path);
+  if (source->symbol_name) image->symbol_name = string_copy(source->symbol_name);
   image->data_ref = image->image_ref
                     ? CGDataProviderCopyData(CGImageGetDataProvider(image->image_ref))
                     : NULL;
@@ -292,14 +295,14 @@ bool image_set_scale(struct image* image, float scale) {
   return true;
 }
 
-bool image_set_corner_radius(struct image* image, uint32_t corner_radius) {
+static bool image_set_corner_radius(struct image* image, uint32_t corner_radius) {
   if (image->corner_radius == corner_radius) return false;
 
   image->corner_radius = corner_radius;
   return true;
 }
 
-bool image_set_border_width(struct image* image, float border_width) {
+static bool image_set_border_width(struct image* image, float border_width) {
   if (!float_is_finite(border_width) || border_width < 0.f) return false;
   if (image->border_width == border_width) return false;
 
@@ -307,32 +310,32 @@ bool image_set_border_width(struct image* image, float border_width) {
   return true;
 }
 
-bool image_set_border_color(struct image* image, uint32_t color) {
+static bool image_set_border_color(struct image* image, uint32_t color) {
   return color_set_hex(&image->border_color, color);
 }
 
-bool image_set_padding_left(struct image* image, int padding_left) {
+static bool image_set_padding_left(struct image* image, int padding_left) {
   if (image->padding_left == padding_left) return false;
 
   image->padding_left = padding_left;
   return true;
 }
 
-bool image_set_padding_right(struct image* image, int padding_right) {
+static bool image_set_padding_right(struct image* image, int padding_right) {
   if (image->padding_right == padding_right) return false;
 
   image->padding_right = padding_right;
   return true;
 }
 
-bool image_set_yoffset(struct image* image, int yoffset) {
+static bool image_set_yoffset(struct image* image, int yoffset) {
   if (image->y_offset == yoffset) return false;
 
   image->y_offset = yoffset;
   return true;
 }
 
-bool image_set_rotation(struct image* image, float rotation) {
+static bool image_set_rotation(struct image* image, float rotation) {
   if (!float_is_finite(rotation)) return false;
   if (rotation == image->rotation) return false;
   image->rotation = rotation;
@@ -342,9 +345,7 @@ bool image_set_rotation(struct image* image, float rotation) {
 static float image_clamp_percentage(float percentage) {
   if (!float_is_finite(percentage)) return 0.f;
   if (percentage > 1.f) percentage /= 100.f;
-  if (percentage < 0.f) return 0.f;
-  if (percentage > 1.f) return 1.f;
-  return percentage;
+  return clamp(percentage, 0.f, 1.f);
 }
 
 static bool image_reload_symbol(struct image* image) {
@@ -550,8 +551,7 @@ bool image_parse_sub_domain(struct image* image, FILE* rsp, struct token propert
     struct token token = get_token(&message);
     int64_t corner_radius;
     if (!token_to_int64(token, &corner_radius)) corner_radius = 0;
-    if (corner_radius < 0) corner_radius = 0;
-    if (corner_radius > (int64_t)UINT32_MAX) corner_radius = UINT32_MAX;
+    corner_radius = clamp(corner_radius, (int64_t)0, (int64_t)UINT32_MAX);
     ANIMATE(image_set_corner_radius,
             image,
             image->corner_radius,

@@ -16,9 +16,7 @@ static const float ring_full_circle = 2.f * M_PI;
 
 static float ring_clamp_value(float value) {
   if (!float_is_finite(value)) return 0.f;
-  if (value < 0.f) return 0.f;
-  if (value > 1.f) return 1.f;
-  return value;
+  return clamp(value, 0.f, 1.f);
 }
 
 // Draw endpoint angle for a span fraction: the one place the start-angle
@@ -186,7 +184,6 @@ void ring_clear_pointers(struct ring* ring) {
   badge_clear_pointers(&ring->badge);
 }
 
-// Precondition: dest must already be destroyed/cleared (see bar_item_inherit_from_item); ring_copy does not free dest contents, matching text_copy/badge_copy.
 void ring_copy(struct ring* ring, struct ring* source) {
   if (ring == source) return;
   *ring = *source;
@@ -197,7 +194,7 @@ void ring_copy(struct ring* ring, struct ring* source) {
 }
 
 void ring_setup(struct ring* ring, uint32_t width) {
-  ring_set_width(ring, (int)width);
+  if (width <= RING_DIAMETER_MAX) ring_set_width(ring, (int)width);
   ring->enabled = true;
 }
 

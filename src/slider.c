@@ -1,6 +1,7 @@
 #include "slider.h"
 #include "bar_manager.h"
 #include "animation.h"
+#include "misc/helpers.h"
 
 static bool slider_set_width(struct slider* slider, uint32_t width) {
   // The drag position is divided by this width; zero is never valid. The cap
@@ -19,7 +20,7 @@ static bool slider_set_foreground_color(struct slider* slider, uint32_t color) {
 
 static bool slider_set_percentage(struct slider* slider, uint32_t percentage) {
   if (percentage == slider->percentage) return false;
-  slider->percentage = max(min(percentage, 100), 0);
+  slider->percentage = min(percentage, 100);
   return true;
 }
 
@@ -31,12 +32,7 @@ uint32_t slider_get_percentage_for_point(struct slider* slider, CGPoint point) {
   float delta = point.x - slider->background.bounds.origin.x;
   if (delta < 0) delta = 0;
   float percentage = delta / width * 100.f + 0.5f;
-  if (!(percentage > 0.f)) return 0;
-  return percentage >= 100.f ? 100 : (uint32_t)percentage;
-}
-
-void slider_cancel_drag(struct slider* slider) {
-  slider->is_dragged = false;
+  return min(text_saturating_uint32(percentage), 100);
 }
 
 bool slider_handle_drag(struct slider* slider, CGPoint point) {
@@ -59,7 +55,6 @@ void slider_init(struct slider* slider) {
   background_set_color(&slider->foreground, slider->foreground_color);
 }
 
-// Precondition: dest must already be destroyed/cleared (see bar_item_inherit_from_item); slider_copy does not free dest contents, matching text_copy/badge_copy.
 void slider_copy(struct slider* slider, struct slider* source) {
   if (slider == source) return;
   *slider = *source;
@@ -140,13 +135,13 @@ void slider_calculate_bounds(struct slider* slider, uint32_t x, uint32_t y) {
                               * ((float)slider->percentage)/100.f,
                               slider->background.bounds.size.height);
 
-  int32_t raw_offset = ((float)slider->percentage)/100.f
-                        * slider->background.bounds.size.width
-                        - slider->knob.bounds.size.width / 2.;
-
-  uint32_t knob_offset = max(min(raw_offset,
-                                 slider->background.bounds.size.width
-                                 - (slider->knob.bounds.size.width + 1.f)), 0.f);
+  float offset = ((float)slider->percentage)/100.f
+                  * slider->background.bounds.size.width
+                  - slider->knob.bounds.size.width / 2.;
+  float max_offset = slider->background.bounds.size.width
+                      - (slider->knob.bounds.size.width + 1.f);
+  uint32_t knob_offset = min(text_saturating_uint32(offset),
+                             text_saturating_uint32(max_offset));
 
   text_calculate_bounds(&slider->knob, x + knob_offset, y);
 }
@@ -230,8 +225,7 @@ bool slider_parse_sub_domain(struct slider* slider, FILE* rsp, struct token prop
     struct token token = get_token(&message);
     int64_t percentage;
     if (!token_to_int64(token, &percentage)) percentage = 0;
-    if (percentage < 0) percentage = 0;
-    if (percentage > 100) percentage = 100;
+    percentage = clamp(percentage, (int64_t)0, (int64_t)100);
     if (!slider->is_dragged) {
       ANIMATE(slider_set_percentage,
               slider,

@@ -71,7 +71,6 @@ void text_clear_pointers(struct text* text);
 uint32_t text_get_length(struct text* text, bool override);
 uint32_t text_get_height(struct text* text);
 bool text_set_string(struct text* text, char* string, bool forced);
-bool text_set_font(struct text* text, char* font_string, bool forced);
 // Precondition: text must already be destroyed/cleared; text_copy never
 // frees dest contents. Copies scalar state by struct assignment, drops the
 // shared pointers, then deepens font, string, badge and background;

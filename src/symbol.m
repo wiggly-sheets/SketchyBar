@@ -1,6 +1,6 @@
 #include "symbol.h"
 #include <AppKit/AppKit.h>
-#include <math.h>
+#include "misc/helpers.h"
 
 // The variable-value class method on NSImage. Used as the gating selector for
 // the entire SF Symbols variable-rendering feature.
@@ -22,9 +22,8 @@ CGImageRef symbol_create_image(const char* name,
                                bool has_color) {
   if (!name) return NULL;
 
-  if (!isfinite(value)) value = 0.0;
-  else if (value < 0.0) value = 0.0;
-  else if (value > 1.0) value = 1.0;
+  if (!double_is_finite(value)) value = 0.0;
+  value = clamp(value, 0.0, 1.0);
 
   @autoreleasepool {
     NSString* ns_name = [NSString stringWithUTF8String:name];

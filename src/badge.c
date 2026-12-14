@@ -1,17 +1,9 @@
 #include "badge.h"
 #include "bar_manager.h"
 
-static void badge_reset_line_geometry(struct badge* badge) {
-  badge->line.ascent = 0;
-  badge->line.descent = 0;
-  badge->bounds = CGRectZero;
-  badge->width = 0.f;
-  badge->advance = 0.f;
-}
-
 static void badge_prepare_line(struct badge* badge) {
   if (!text_line_prepare(&badge->line, &badge->font, badge->string)) {
-    badge_reset_line_geometry(badge);
+    text_line_reset_geometry(&badge->line, &badge->bounds, &badge->width, &badge->advance);
     return;
   }
 
@@ -41,11 +33,6 @@ bool badge_set_value(struct badge* badge, char* string) {
   bool changed = badge->drawing != drawing;
   badge->drawing = drawing;
   return badge_set_string(badge, string, false) || changed;
-}
-
-
-static bool badge_set_font(struct badge* badge, char* font_string, bool forced) {
-  return font_set(&badge->font, font_string, forced);
 }
 
 static bool badge_set_color(struct badge* badge, uint32_t color) {
@@ -201,21 +188,10 @@ void badge_clear_pointers(struct badge* badge) {
 
 void badge_copy(struct badge* badge, struct badge* source) {
   if (badge == source) return;
-  badge->drawing = source->drawing;
-  badge->has_const_width = source->has_const_width;
-  badge->advance_centering = source->advance_centering;
-  badge->align = source->align;
-  badge->x_offset = source->x_offset;
-  badge->y_offset = source->y_offset;
-  badge->text_x_offset = source->text_x_offset;
-  badge->text_y_offset = source->text_y_offset;
-  badge->custom_width = source->custom_width;
-  badge->advance = source->advance;
-  badge->anchor = source->anchor;
-
+  *badge = *source;
+  badge_clear_pointers(badge);
   font_copy(&badge->font, &source->font);
   badge_set_string(badge, string_copy(source->string), true);
-  color_set_hex(&badge->color, source->color.hex);
   background_copy(&badge->background, &source->background);
 }
 
@@ -230,9 +206,7 @@ void badge_calculate_bounds(struct badge* badge, CGRect parent) {
                           ? (int64_t)badge->background.padding_right : 0;
   uint32_t content_width = badge_get_box_width(badge);
   int64_t total_width = (int64_t)content_width + padding_left + padding_right;
-  uint32_t box_width = total_width <= 0 ? 0
-                       : total_width >= (int64_t)UINT32_MAX ? UINT32_MAX
-                       : (uint32_t)total_width;
+  uint32_t box_width = (uint32_t)clamp(total_width, (int64_t)0, (int64_t)UINT32_MAX);
   CGFloat text_width = badge_get_text_width(badge);
   // bounds.size.height is derived output that layout overwrites
   // (background.h); read the configured override through its accessor.
@@ -344,8 +318,7 @@ void badge_destroy(struct badge* badge) {
   font_destroy(&badge->font);
 
   if (badge->string) free(badge->string);
-  if (badge->line.line) CFRelease(badge->line.line);
-  if (badge->line.attributed_string) CFRelease(badge->line.attributed_string);
+  text_line_release(&badge->line);
   badge_clear_pointers(badge);
 }
 
@@ -461,7 +434,7 @@ bool badge_parse_sub_domain(struct badge* badge, FILE* rsp, struct token propert
     badge->drawing = evaluate_boolean_state(get_token(&message), badge->drawing);
     return prev != badge->drawing;
   } else if (token_equals(property, PROPERTY_FONT)) {
-    needs_refresh = badge_set_font(badge, string_copy(message), false);
+    needs_refresh = font_set(&badge->font, string_copy(message), false);
   } else if (token_equals(property, PROPERTY_COLOR)) {
     struct token token = get_token(&message);
     ANIMATE_BYTES(badge_set_color,

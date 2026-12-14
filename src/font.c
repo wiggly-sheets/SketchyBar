@@ -38,7 +38,7 @@ static bool font_parse_feature_pair(const char* feature, int* name_out, int* sel
   return true;
 }
 
-bool font_create_ctfont(struct font* font) {
+static bool font_create_ctfont(struct font* font) {
 
   CFStringRef family_ref = font->family
                            ? CFStringCreateWithCString(NULL,
@@ -262,7 +262,7 @@ void font_init(struct font* font) {
   font->font_changed = !font_create_ctfont(font);
 }
 
-bool font_set_style(struct font* font, char* style, bool forced) {
+static bool font_set_style(struct font* font, char* style, bool forced) {
   if (!style) return false;
   if (!forced && font->style && string_equals(font->style, style)) {
     free(style);
@@ -275,7 +275,7 @@ bool font_set_style(struct font* font, char* style, bool forced) {
   return true;
 }
 
-bool font_set_family(struct font* font, char* family, bool forced) {
+static bool font_set_family(struct font* font, char* family, bool forced) {
   if (!family) return false;
   if (!forced && font->family && string_equals(font->family, family)) {
     free(family);
@@ -298,7 +298,7 @@ bool font_set_size(struct font* font, float size) {
   return true;
 }
 
-bool font_set_typographical_width(struct font* font, bool typographical_width) {
+static bool font_set_typographical_width(struct font* font, bool typographical_width) {
   if (font->typographical_width == typographical_width) return false;
 
   font->typographical_width = typographical_width;
@@ -308,6 +308,8 @@ bool font_set_typographical_width(struct font* font, bool typographical_width) {
 }
 
 void font_copy(struct font* dst, struct font* src) {
+  if (dst == src) return;
+  if (dst->ct_font) { CFRelease(dst->ct_font); dst->ct_font = NULL; }
   font_set_family(dst, string_copy(src->family), true);
   font_set_style(dst, string_copy(src->style), true);
   font_set_size(dst, src->size);
@@ -322,7 +324,7 @@ void font_copy(struct font* dst, struct font* src) {
   }
 }
 
-bool font_set_features(struct font* font, char* features) {
+static bool font_set_features(struct font* font, char* features) {
   if (!features) return false;
   if (font->features && string_equals(font->features, features)) {
     free(features);

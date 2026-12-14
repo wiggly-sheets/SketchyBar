@@ -2,14 +2,6 @@
 #include "text_markup.h"
 #include "bar_manager.h"
 
-// Shared tail of both prepare paths: the line must already be set on text.
-// Both paths store the rendered attributed string in line.attributed_string,
-// so measurement counts leading spaces from the rendered line itself.
-static void text_compute_metrics(struct text* text) {
-  text_line_measure(&text->line, &text->font, &text->bounds, &text->width,
-                    &text->advance);
-}
-
 static void text_calculate_truncated_width(struct text* text) {
   // max_chars operates on the raw string, escapes would leak into the
   // truncated copy: not supported together with markup.
@@ -60,21 +52,10 @@ static void text_calculate_truncated_width(struct text* text) {
   text_line_measure(&measured, &text->font, &bounds, &width, &advance);
   text->width = width;
 
-  CFRelease(line);
-  CFRelease(attr_string);
+  text_line_release(&measured);
   CFRelease(attributes);
   CFRelease(string);
 }
-
-static void text_reset_line_geometry(struct text* text) {
-  text->line.ascent = 0;
-  text->line.descent = 0;
-  text->bounds = CGRectZero;
-  text->width = 0.f;
-  text->advance = 0.f;
-}
-
-static void text_destroy_line(struct text* text);
 
 static void text_prepare_line(struct text* text) {
   if (text->markup) {
@@ -82,33 +63,26 @@ static void text_prepare_line(struct text* text) {
     CFAttributedStringRef attr_string =
       text_markup_create_attributed_string(text);
     if (!attr_string) {
-      text_destroy_line(text);
-      text_reset_line_geometry(text);
+      text_line_release(&text->line);
+      text_line_reset_geometry(&text->line, &text->bounds, &text->width, &text->advance);
       return;
     }
 
     if (!text_line_install(&text->line, attr_string)) {
-      text_reset_line_geometry(text);
+      text_line_reset_geometry(&text->line, &text->bounds, &text->width, &text->advance);
       return;
     }
   } else if (!text_line_prepare(&text->line, &text->font, text->string)) {
     // Helper already zeroed ascent/descent.
-    text_reset_line_geometry(text);
+    text_line_reset_geometry(&text->line, &text->bounds, &text->width, &text->advance);
     return;
   }
 
-  text_compute_metrics(text);
+  text_line_measure(&text->line, &text->font, &text->bounds, &text->width, &text->advance);
   text_calculate_truncated_width(text);
 }
 
-static void text_destroy_line(struct text* text) {
-  if (text->line.line) CFRelease(text->line.line);
-  text->line.line = NULL;
-  if (text->line.attributed_string) CFRelease(text->line.attributed_string);
-  text->line.attributed_string = NULL;
-}
-
-bool text_set_max_chars(struct text* text, uint32_t max_chars) {
+static bool text_set_max_chars(struct text* text, uint32_t max_chars) {
   if (text->max_chars == max_chars) return false;
   text->max_chars = max_chars;
   text_set_string(text, text->string, true);
@@ -121,7 +95,7 @@ bool text_set_string(struct text* text, char* string, bool forced) {
     if (!(string == text->string)) free(string);
     return false; 
   }
-  if (text->line.line) text_destroy_line(text);
+  text_line_release(&text->line);
   if (string != text->string && text->string) free(text->string);
   text->string = string;
   text_prepare_line(text);
@@ -136,11 +110,6 @@ void text_copy(struct text* text, struct text* source) {
   text_set_string(text, string_copy(source->string), true);
   badge_copy(&text->badge, &source->badge);
   background_copy(&text->background, &source->background);
-}
-
-bool text_set_font(struct text* text, char* font_string, bool forced) {
-  bool changed = font_set(&text->font, font_string, forced);
-  return changed;
 }
 
 void text_init(struct text* text) {
@@ -254,16 +223,12 @@ uint32_t text_get_length(struct text* text, bool override) {
       && text->background.image.enabled) {
     CGSize image_size = image_get_size(&text->background.image);
     if (image_size.width > (CGFloat)len) {
-      if (!(image_size.width > 0.f)) return 0;
-      if (image_size.width >= (CGFloat)UINT32_MAX) return UINT32_MAX;
-      return (uint32_t)image_size.width;
+      return text_saturating_uint32(image_size.width);
     }
   }
 
   if (text->has_const_width && !override) return text->custom_width;
-  if (len < 0) return 0;
-  if (len > (int64_t)UINT32_MAX) return UINT32_MAX;
-  return (uint32_t)len;
+  return (uint32_t)clamp(len, (int64_t)0, (int64_t)UINT32_MAX);
 }
 
 uint32_t text_get_height(struct text* text) {
@@ -276,7 +241,7 @@ void text_destroy(struct text* text) {
   badge_destroy(&text->badge);
 
   if (text->string) free(text->string);
-  text_destroy_line(text);
+  text_line_release(&text->line);
   text_clear_pointers(text);
 }
 
@@ -338,7 +303,7 @@ void text_calculate_bounds_f(struct text* text, float x, float y) {
   text_calculate_bounds_at(text, x, y);
 }
 
-bool text_set_scroll(struct text* text, float scroll) {
+static bool text_set_scroll(struct text* text, float scroll) {
   if (text->scroll == scroll) return false;
   text->scroll = scroll;
   return true;
@@ -353,9 +318,7 @@ bool text_animate_scroll(struct text* text) {
   double scroll_duration = (double)text->scroll_duration
                                * ((double)text->bounds.size.width
                                   / (double)text->width);
-  if (!(scroll_duration > 0)) scroll_duration = 0;
-  if (scroll_duration >= (double)UINT32_MAX) scroll_duration = (double)UINT32_MAX;
-  g_bar_manager.animator.duration = (uint32_t)scroll_duration;
+  g_bar_manager.animator.duration = text_saturating_uint32(scroll_duration);
   g_bar_manager.animator.interp_function = INTERP_FUNCTION_LINEAR;
 
   bool needs_refresh = false;
@@ -600,7 +563,7 @@ bool text_parse_sub_domain(struct text* text, FILE* rsp, struct token property, 
     needs_refresh = text->highlight != highlight;
     text->highlight = highlight;
   } else if (token_equals(property, PROPERTY_FONT))
-    needs_refresh = text_set_font(text, string_copy(message), false);
+    needs_refresh = font_set(&text->font, string_copy(message), false);
   else if (token_equals(property, PROPERTY_HIGHLIGHT_COLOR)) {
     struct token token = get_token(&message);
     ANIMATE_BYTES(text_set_highlight_color,
