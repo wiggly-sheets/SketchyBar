@@ -119,11 +119,11 @@ int main(void) {
 
   memset(&g_bar_manager, 0, sizeof(g_bar_manager));
   g_bar_manager.sticky = false;
-  g_bar_manager.position = BAR_SIDE_TOP;
+  bar_manager_active_config(&g_bar_manager)->position = BAR_SIDE_TOP;
   g_bar_manager.active_adid = 1;
-  g_bar_manager.background.bounds.size.height = 25;
-  g_bar_manager.background.padding_left = 4;
-  g_bar_manager.background.padding_right = 4;
+  bar_manager_active_config(&g_bar_manager)->background.bounds.size.height = 25;
+  bar_manager_active_config(&g_bar_manager)->background.padding_left = 4;
+  bar_manager_active_config(&g_bar_manager)->background.padding_right = 4;
   bar_item_init(&g_bar_manager.default_item, NULL);
 
   g_connection = SLSMainConnectionID();
@@ -159,7 +159,7 @@ int main(void) {
   popup_add_item(&closed_host->popup, closed_a);
   popup_add_item(&closed_host->popup, closed_b);
   closed_host->popup.drawing = false;
-  closed_host->popup.adid = 0;
+  closed_host->popup.slot = 0;
 
   struct bar_item* open_host = add_item("open_host");
   struct bar_item* open_a = add_item("open_a");
@@ -169,7 +169,7 @@ int main(void) {
   popup_add_item(&open_host->popup, open_a);
   popup_add_item(&open_host->popup, open_b);
   open_host->popup.drawing = true;
-  open_host->popup.adid = 1;
+  popup_set_slot(&open_host->popup, bar_window_slot(g_bar_manager.bars[0]));
   open_host->popup.anchor = (CGPoint){OFF_X, OFF_Y};
   open_host->popup.needs_ordering = true;
 
@@ -208,11 +208,10 @@ int main(void) {
   expect_eq("assoc2 windows", item_window_count(assoc2), 1);
   if (assoc1->windows && assoc1->windows[0] && !assoc1->windows[0]->id)
     fail("assoc1 slot0 not created");
-  if (assoc2->num_windows >= 2 && assoc2->windows[1] && assoc2->windows[1]->id) {
-    /* adid 2 is slot 1 */
-  } else if (item_window_count(assoc2) != 1) {
+  uint32_t assoc2_slot = bar_window_slot(g_bar_manager.bars[1]) - 1;
+  if (assoc2->num_windows <= assoc2_slot || !assoc2->windows ||
+      !assoc2->windows[assoc2_slot] || !assoc2->windows[assoc2_slot]->id)
     fail("assoc2 missing adid2 window");
-  }
 
   expect_eq("closed popup child a", item_window_count(closed_a), 0);
   expect_eq("closed popup child b", item_window_count(closed_b), 0);
@@ -250,14 +249,12 @@ int main(void) {
   expect_eq("reveal hidden[0]", item_window_count(hidden[0]), 2);
 
   uint32_t drawn0_id = drawn[0]->windows[0]->id;
-  CGPoint drawn0_origin = drawn[0]->windows[0]->origin;
   drawn[0]->drawing = false;
   drawn[0]->associated_bar = 0x3;
   refresh_all();
   expect_eq("hide keeps window", item_window_count(drawn[0]), 2);
   if (drawn[0]->associated_bar != 0) fail("hide did not clear association");
   if (drawn[0]->windows[0]->id != drawn0_id) fail("hide recreated window");
-  (void)drawn0_origin;
   if (!CGPointEqualToPoint(drawn[0]->windows[0]->origin, g_nirvana))
     fail("hide did not park the window at nirvana");
 

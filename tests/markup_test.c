@@ -59,6 +59,16 @@ static void expect_explicit_rgb(CFAttributedStringRef attr, CFIndex index,
          && fabs(components[2] - blue) < 0.01, what);
 }
 
+static CGImageRef test_pixel(void) {
+  CGColorSpaceRef color_space = CGColorSpaceCreateDeviceRGB();
+  CGContextRef bitmap = CGBitmapContextCreate(NULL, 1, 1, 8, 4, color_space,
+                                              kCGImageAlphaPremultipliedLast);
+  CGColorSpaceRelease(color_space);
+  CGImageRef pixel = CGBitmapContextCreateImage(bitmap);
+  CGContextRelease(bitmap);
+  return pixel;
+}
+
 // Copy family: each copy targets a destroyed/cleared dest, then both sides are
 // destroyed. ASan checks the ownership handoff (image refs, strings, fonts).
 static void test_copy_family(void) {
@@ -67,12 +77,7 @@ static void test_copy_family(void) {
   text_init(&text_source);
   text_init(&text_target);
 
-  CGColorSpaceRef color_space = CGColorSpaceCreateDeviceRGB();
-  CGContextRef bitmap = CGBitmapContextCreate(NULL, 1, 1, 8, 4, color_space,
-                                              kCGImageAlphaPremultipliedLast);
-  CGColorSpaceRelease(color_space);
-  CGImageRef pixel = CGBitmapContextCreateImage(bitmap);
-  CGContextRelease(bitmap);
+  CGImageRef pixel = test_pixel();
   image_set_image(&text_source.background.image, pixel,
                   (CGRect){{0, 0}, {1, 1}}, true);
 
@@ -187,6 +192,18 @@ static void test_font_typographical_width(void) {
   text_destroy(&text);
 }
 
+static char* read_stream_contents(FILE* stream) {
+  fflush(stream);
+  long size = ftell(stream);
+  rewind(stream);
+  char* buffer = calloc((size_t)size + 1, 1);
+  if (buffer && fread(buffer, 1, (size_t)size, stream) != (size_t)size) {
+    free(buffer);
+    return NULL;
+  }
+  return buffer;
+}
+
 // Image serialization round-trips symbol mode by name and emits the colour
 // and rotation state it used to drop.
 static void test_image_serialize(void) {
@@ -202,14 +219,9 @@ static void test_image_serialize(void) {
   expect(stream != NULL, "tmpfile opens");
   if (stream) {
     image_serialize(&image, "", stream);
-    fflush(stream);
-    long size = ftell(stream);
-    rewind(stream);
-    char* buffer = calloc((size_t)size + 1, 1);
+    char* buffer = read_stream_contents(stream);
     expect(buffer != NULL, "serialize buffer alloc");
     if (buffer) {
-      expect(fread(buffer, 1, (size_t)size, stream) == (size_t)size,
-             "serialize read back");
       expect(strstr(buffer, "\"symbol_name\"") == NULL,
              "symbol name not serialized (path carries it)");
       expect(strstr(buffer, "\"symbol_mode\": \"draw\"") != NULL,
@@ -403,12 +415,7 @@ static void test_image_empty_load_clears(void) {
   image_init(&image);
   image_init(&artwork);
 
-  CGColorSpaceRef color_space = CGColorSpaceCreateDeviceRGB();
-  CGContextRef bitmap = CGBitmapContextCreate(NULL, 1, 1, 8, 4, color_space,
-                                              kCGImageAlphaPremultipliedLast);
-  CGColorSpaceRelease(color_space);
-  CGImageRef pixel = CGBitmapContextCreateImage(bitmap);
-  CGContextRelease(bitmap);
+  CGImageRef pixel = test_pixel();
   image_set_image(&image, pixel, (CGRect){{0, 0}, {10, 20}}, true);
   image.link = &artwork;
 
@@ -421,12 +428,7 @@ static void test_image_empty_load_clears(void) {
          && CGSizeEqualToSize(image_get_size(&image), CGSizeZero),
          "empty load clears enabled state and size");
 
-  CGColorSpaceRef color_space2 = CGColorSpaceCreateDeviceRGB();
-  CGContextRef bitmap2 = CGBitmapContextCreate(NULL, 1, 1, 8, 4, color_space2,
-                                               kCGImageAlphaPremultipliedLast);
-  CGColorSpaceRelease(color_space2);
-  CGImageRef pixel2 = CGBitmapContextCreateImage(bitmap2);
-  CGContextRelease(bitmap2);
+  CGImageRef pixel2 = test_pixel();
   image_set_image(&image, pixel2, (CGRect){{0, 0}, {10, 20}}, true);
   image_destroy(&image);
   expect(!image.enabled && CGSizeEqualToSize(image.size, CGSizeZero)
@@ -534,18 +536,6 @@ static void test_text_copy_scalars(void) {
   text_destroy(&target);
 }
 
-static char* read_stream_contents(FILE* stream) {
-  fflush(stream);
-  long size = ftell(stream);
-  rewind(stream);
-  char* buffer = calloc((size_t)size + 1, 1);
-  if (buffer && fread(buffer, 1, (size_t)size, stream) != (size_t)size) {
-    free(buffer);
-    return NULL;
-  }
-  return buffer;
-}
-
 static void test_serialize_font_state(void) {
   struct text text = { 0 };
   text_init(&text);
@@ -639,12 +629,7 @@ static void test_slider_background_mirror_twice(void) {
   slider_init(&slider);
   background_get_clip(&slider.foreground, 1);
 
-  CGColorSpaceRef color_space = CGColorSpaceCreateDeviceRGB();
-  CGContextRef bitmap = CGBitmapContextCreate(NULL, 1, 1, 8, 4, color_space,
-                                              kCGImageAlphaPremultipliedLast);
-  CGColorSpaceRelease(color_space);
-  CGImageRef pixel = CGBitmapContextCreateImage(bitmap);
-  CGContextRelease(bitmap);
+  CGImageRef pixel = test_pixel();
   image_set_image(&slider.foreground.image, pixel,
                   (CGRect){{0, 0}, {1, 1}}, true);
 
@@ -724,7 +709,7 @@ int main(void) {
   expect(CFArrayGetCount(CTLineGetGlyphRuns(markup.line.line)) == 1,
          "coloured text stays one run");
 
-  /* Run colour attributes, built directly by text_markup (finding 6).
+  /* Run colour attributes, built directly by text_markup.
      The parser supports the truecolour form ESC[38;2;r;g;bm named in
      text_markup.h; a plain \e[31m has no params branch in text_markup.c
      and stays a context-colour run, so explicit colour uses 38;2. */

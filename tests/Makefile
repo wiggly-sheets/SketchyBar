@@ -19,11 +19,6 @@ include ../common.mk
 
 OBJ = $(patsubst %, $(ODIR)/%, $(_OBJ))
 
-# Any header edit must rebuild every object, or the tests link stale ones.
-# Wildcards (not the main makefile's $(SRC)/%.h) so a source without a header
-# and the misc/ headers both work.
-HEADERS = $(wildcard $(SRC)/*.h) $(wildcard $(SRC)/*/*.h)
-
 .PHONY: test test-asan clean
 test: $(BIN)/lazy-item-windows-test $(BIN)/markup-test $(BIN)/display-selector-test $(BIN)/side-bar-rotation-test
 	$(BIN)/lazy-item-windows-test
@@ -45,22 +40,10 @@ $(BIN)/markup-test: $(ODIR)/markup_test.o $(ODIR)/test_stubs.o $(OBJ) | $(BIN)
 $(BIN)/display-selector-test: $(ODIR)/display_selector_test.o $(ODIR)/test_stubs.o $(OBJ) | $(BIN)
 	$(CC) $(CFLAGS) -o $@ $^ $(LIBS)
 
-$(BIN)/side-bar-rotation-test: $(ODIR)/side_bar_rotation_test.o $(ODIR)/test_stubs.o $(OBJ) | $(BIN)
+$(BIN)/side-bar-rotation-test: $(ODIR)/side_bar_rotation_test.o $(ODIR)/side_bar_rotation_tail.o $(ODIR)/test_stubs.o $(OBJ) | $(BIN)
 	$(CC) $(CFLAGS) -o $@ $^ $(LIBS)
 
-$(ODIR)/side_bar_rotation_test.o: side_bar_rotation_test.c test_stubs.h $(HEADERS) | $(ODIR)
-	$(CC) -c -o $@ $< $(CFLAGS)
-
-$(ODIR)/display_selector_test.o: display_selector_test.c test_stubs.h $(HEADERS) | $(ODIR)
-	$(CC) -c -o $@ $< $(CFLAGS)
-
-$(ODIR)/lazy_item_windows_test.o: lazy_item_windows_test.c test_stubs.h $(HEADERS) | $(ODIR)
-	$(CC) -c -o $@ $< $(CFLAGS)
-
-$(ODIR)/markup_test.o: markup_test.c test_stubs.h $(HEADERS) | $(ODIR)
-	$(CC) -c -o $@ $< $(CFLAGS)
-
-$(ODIR)/test_stubs.o: test_stubs.c test_stubs.h $(HEADERS) | $(ODIR)
+$(ODIR)/%.o: %.c test_stubs.h $(HEADERS) | $(ODIR)
 	$(CC) -c -o $@ $< $(CFLAGS)
 
 $(ODIR)/%.o: $(SRC)/%.c $(HEADERS) | $(ODIR)

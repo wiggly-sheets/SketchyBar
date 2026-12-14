@@ -18,3 +18,8 @@ LIBS = -framework Carbon \
 # binary compiles it separately; the tests link their own mains instead),
 # plus every src/*.m. Link order is irrelevant for plain objects.
 _OBJ = $(patsubst %.c,%.o,$(filter-out sketchybar.c,$(notdir $(wildcard $(SRC)/*.c)))) $(patsubst %.m,%.om,$(notdir $(wildcard $(SRC)/*.m)))
+
+# Any header edit must rebuild every object, or incremental builds link
+# stale ones. Wildcards cover headers in src/ and src/misc/, including
+# headers without a matching source.
+HEADERS = $(wildcard $(SRC)/*.h) $(wildcard $(SRC)/*/*.h)

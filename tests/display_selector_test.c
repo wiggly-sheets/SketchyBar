@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "test_stubs.h"
+#include "workspace.h"
 
 static int failures;
 
@@ -63,7 +64,7 @@ int main(void) {
                                    DISPLAY_SELECTOR_ALL,
                                    DISPLAY_SELECTOR_NONE };
   display_selection_format(&all, formatted, sizeof(formatted));
-  expect(strcmp(formatted, "on") == 0, "format pure all as on (HEAD compat)");
+  expect(strcmp(formatted, "on") == 0, "format pure all as on (0ca2f7e compat)");
   error = false;
   expect(parse("all", &error) == DISPLAY_SELECTOR_ALL && !error,
          "parse all keyword unchanged");
@@ -84,10 +85,13 @@ int main(void) {
   /* Apply/covers agreement against fake bars. resolve() iterates the live
      bars in the manager, and matches() reads only adid/did, so no WindowServer
      or NSScreen enumeration is needed for index and ALL selectors. MAIN
-     resolves through did == CGMainDisplayID(). NOTCHED cannot be faked:
-     workspace_display_notch_height() reads NSScreen safeAreaInsets for a real
-     builtin did (src/workspace.m), so a fake did is never notched; MAIN hits
-     the same keyword-through-matches() resolution path as NOTCHED. */
+     resolves through did == CGMainDisplayID(). NOTCHED reads
+     workspace_display_notch_height(), which reads NSScreen safeAreaInsets
+     for a real builtin did (src/workspace.m): a fake did is never notched,
+     but main_bar below carries the real main did, so it is notched on
+     machines whose main display is notched. Phantom-dependent expects are
+     conditional on no_notched_bar. MAIN hits the same
+     keyword-through-matches() resolution path as NOTCHED. */
   uint32_t main_did = CGMainDisplayID();
   struct bar other_bar = { 0 };
   other_bar.adid = 1;
@@ -99,6 +103,12 @@ int main(void) {
   struct bar_manager mgr = { 0 };
   mgr.bars = fake_bars;
   mgr.bar_count = 2;
+
+  /* main_bar carries the real main did, so it is notched exactly when the
+     machine's main display is notched; other_bar's fake did never is.
+     Phantom-dependent expects below are conditional on this. */
+  bool no_notched_bar = workspace_display_notch_height(main_bar.did) == 0
+                        && workspace_display_notch_height(other_bar.did) == 0;
 
   expect(display_selector_resolve(DISPLAY_SELECTOR_MAIN, &mgr) == (1u << 1),
          "resolve main to its bar index");
@@ -197,20 +207,23 @@ int main(void) {
   main_bar.did = main_did;
   other_bar.did = main_did + 1000003u;
 
-  /* (g) Notched stored before any notched bar exists: keyword persists,
-     covers nothing yet. Fake dids can never be notched (no NSScreen seam),
-     so the later-match half is storage-only here. */
+  /* (g) Notched stored before any notched bar exists: keyword persists and,
+     while no fixture bar is notched, covers/matches nothing. On a machine
+     whose real main display is notched, main_bar is that notched bar, so
+     the covers/matches expects are conditional on no_notched_bar; the
+     storage expect is unconditional. */
   struct display_selection notched_sel = { DISPLAY_SELECTOR_NONE,
                                            DISPLAY_SELECTOR_NONE };
   display_selection_apply(&mgr, &notched_sel, DISPLAY_SELECTOR_NOTCHED, true);
   expect(notched_sel.enabled_keywords == DISPLAY_SELECTOR_NOTCHED
          && notched_sel.enabled == DISPLAY_SELECTOR_NONE,
-         "notched keyword stored with no notched bar");
-  expect(!display_selection_covers(&mgr, &notched_sel, DISPLAY_SELECTOR_NOTCHED),
-         "covers notched is false while no notched bar exists");
-  expect(!display_selection_matches(&notched_sel, &main_bar)
+         "notched keyword stored, no index bits");
+  expect(display_selection_covers(&mgr, &notched_sel, DISPLAY_SELECTOR_NOTCHED)
+         == !no_notched_bar,
+         "covers notched is true exactly when a notched bar exists");
+  expect(display_selection_matches(&notched_sel, &main_bar) == !no_notched_bar
          && !display_selection_matches(&notched_sel, &other_bar),
-         "stored notched matches nothing yet");
+         "stored notched matches main bar exactly when notched, other bar never");
 
   /* (h) Original covers repro: off display 2, then toggle by the keyword
      that resolves to display 2 must turn that display on, not toggle
@@ -283,48 +296,56 @@ int main(void) {
          && on_back.disabled_keywords == DISPLAY_SELECTOR_NONE,
          "on round-trips pure-all storage");
 
-  /* (j) Mixed-phantom opposite-clear: NOTCHED resolves to no live bar in
-     this fixture (fake dids are never notched), so keyword_resolved==0
-     (bar_manager.c:407). Enabling NOTCHED|index2 must clear the opposite
-     stored NOTCHED disabled-keyword via the phantom branch, even though
-     the index part resolves nonzero (full resolved == bit1). Overlap
-     clearing alone cannot fire here: no resolved bar matches NOTCHED. */
+  /* (j) Mixed opposite-clear: enabling NOTCHED|index2 must clear the
+     opposite stored NOTCHED disabled-keyword. Which path clears it is
+     branch-dependent. With no_notched_bar, NOTCHED resolves to no live
+     bar, so display_phantom_keywords_clear fires; overlap clearing
+     cannot (no resolved bar matches NOTCHED). On a notched machine
+     main_bar itself matches NOTCHED, so overlap clearing fires and
+     phantom-clear is a no-op. Either way the expectation holds. */
   struct display_selection phantom = { DISPLAY_SELECTOR_NONE,
                                        DISPLAY_SELECTOR_NONE };
   display_selection_apply(&mgr, &phantom, DISPLAY_SELECTOR_NOTCHED, false);
   expect(phantom.disabled_keywords == DISPLAY_SELECTOR_NOTCHED
          && phantom.enabled_keywords == DISPLAY_SELECTOR_NONE,
-         "phantom setup stores notched keyword disabled");
+         "setup stores notched keyword disabled");
   display_selection_apply(&mgr, &phantom,
                           DISPLAY_SELECTOR_NOTCHED | (1u << 1), true);
   expect(phantom.disabled_keywords == DISPLAY_SELECTOR_NONE,
-         "phantom keyword clears opposite disabled keyword");
+         "notched enable clears opposite disabled notched keyword");
   expect(phantom.enabled == (1u << 1)
          && phantom.enabled_keywords == DISPLAY_SELECTOR_NOTCHED,
-         "phantom mixed enable stores index plus keyword");
+         "mixed notched enable stores index plus keyword");
   expect(display_selection_matches(&phantom, &main_bar),
-         "phantom mixed selection matches main bar via index bit");
+         "mixed selection matches main bar via index bit");
 
-  /* (j) Immaterial guard: MAIN resolves live (keyword_resolved != 0), so
-     the phantom branch must not fire and vacuum the other stored
-     keyword. Disabled NOTCHED survives an enabling MAIN|index2 write;
-     overlap clearing also cannot touch it (no bar matches NOTCHED). */
+  /* (j) MAIN-is-live guard: the write's keywords are {MAIN}, which
+     resolves live, so phantom-clear must not fire for MAIN and vacuum
+     the other stored keyword. With no_notched_bar, disabled NOTCHED
+     survives the enabling MAIN|index2 write (nothing matches NOTCHED,
+     so overlap clearing cannot touch it). On a notched machine
+     main_bar matches NOTCHED and sits in the resolved mask, so overlap
+     clearing clears it instead. The expect is branch-conditional. */
   struct display_selection live = { DISPLAY_SELECTOR_NONE,
                                     DISPLAY_SELECTOR_NONE };
   display_selection_apply(&mgr, &live, DISPLAY_SELECTOR_NOTCHED, false);
   display_selection_apply(&mgr, &live,
                           DISPLAY_SELECTOR_MAIN | (1u << 1), true);
-  expect(live.disabled_keywords == DISPLAY_SELECTOR_NOTCHED,
-         "live keyword write does not clear other disabled keyword");
+  expect(live.disabled_keywords
+         == (no_notched_bar ? DISPLAY_SELECTOR_NOTCHED : DISPLAY_SELECTOR_NONE),
+         "disabled notched keyword survives live write only when no bar is notched");
   expect(live.enabled_keywords == DISPLAY_SELECTOR_MAIN
          && live.enabled == (1u << 1),
          "live mixed enable stores MAIN keyword plus index");
 
-  /* (k) Per-keyword phantom, orchestrator-confirmed semantics: target
-     bucket stores keywords unconditionally (bar_manager.c:441,451) and
-     display_phantom_keywords_clear (:415-424) clears phantom bits only
-     from the OPPOSITE bucket. MAIN resolves live (main_bar), NOTCHED is
-     phantom in this fixture (resolve==NONE, same style as (j)). */
+  /* (k) Per-keyword clearing, same outcome on both branches: the
+     target bucket stores keywords unconditionally, and
+     display_phantom_keywords_clear clears phantom bits only from the
+     OPPOSITE bucket, while overlap clearing clears a live NOTCHED bit
+     when the resolved mask names its bar. With no_notched_bar, NOTCHED
+     is phantom (resolve==NONE, same style as (j)) and phantom-clear
+     removes it from the opposite bucket. On a notched machine overlap
+     clearing removes it. MAIN resolves live either way. */
   struct display_selection per_keyword = { DISPLAY_SELECTOR_NONE,
                                            DISPLAY_SELECTOR_NONE };
   display_selection_apply(&mgr, &per_keyword, DISPLAY_SELECTOR_NOTCHED, false);
@@ -338,9 +359,9 @@ int main(void) {
                           true);
   expect(per_keyword.enabled_keywords
          == (DISPLAY_SELECTOR_MAIN | DISPLAY_SELECTOR_NOTCHED),
-         "per-keyword: enabled bucket stores MAIN plus phantom NOTCHED");
+         "per-keyword: enabled bucket stores MAIN plus NOTCHED");
   expect(per_keyword.disabled_keywords == DISPLAY_SELECTOR_NONE,
-         "per-keyword: phantom NOTCHED cleared from opposite disabled bucket");
+         "per-keyword: NOTCHED cleared from opposite disabled bucket");
   expect(display_selection_covers(&mgr, &per_keyword, DISPLAY_SELECTOR_MAIN),
          "per-keyword: covers main display after mixed enable");
 

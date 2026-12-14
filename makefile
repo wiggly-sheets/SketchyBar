@@ -14,10 +14,6 @@ RELDIR   = release
 
 include common.mk
 
-# Any header edit must rebuild every object, or incremental arch builds link
-# stale ones. Mirrors tests/Makefile.
-HEADERS = $(wildcard $(SRC)/*.h) $(wildcard $(SRC)/*/*.h)
-
 OBJ  = $(patsubst %, $(ODIR)/%, $(_OBJ))
 
 # A release passes VERSION=2.25.0. These defines win over the defaults in
