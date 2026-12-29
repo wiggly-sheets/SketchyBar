@@ -1,4 +1,5 @@
 #include "custom_events.h"
+#include "workspace.h"
 
 static struct custom_event* custom_event_create(void) {
   return malloc(sizeof(struct custom_event));
@@ -16,6 +17,7 @@ void custom_event_destroy(struct custom_event* custom_event) {
 }
 
 void custom_events_init(struct custom_events* custom_events) {
+  custom_events->observer = NULL;
   custom_events->count = 0;
   custom_events->events = NULL;
 
@@ -42,11 +44,12 @@ void custom_events_init(struct custom_events* custom_events) {
   custom_events_append(custom_events, string_copy(COMMAND_SUBSCRIBE_BATTERY_CHANGE), NULL);
 }
 
-void custom_events_append(struct custom_events* custom_events, char* name, char* notification) {
-  if (custom_events_get_flag_for_name(custom_events, name) > 0) { 
-    if (name) free(name);
-    if (notification) free(notification);
-    return; 
+bool custom_events_append(struct custom_events* custom_events, char* name, char* notification) {
+  bool duplicate = custom_events_get_flag_for_name(custom_events, name) != 0;
+  if (duplicate || custom_events->count >= 64) {
+    free(name);
+    free(notification);
+    return duplicate;
   }
   custom_events->count++;
   custom_events->events = (struct custom_event**) realloc(
@@ -57,7 +60,8 @@ void custom_events_append(struct custom_events* custom_events, char* name, char*
   custom_events->events[custom_events->count - 1]->name = name;
   custom_events->events[custom_events->count - 1]->notification = notification;
   if (notification)
-    workspace_create_custom_observer(&g_workspace_context, notification);
+    workspace_observe_custom_notification(&custom_events->observer, notification);
+  return true;
 }
 
 uint64_t custom_events_get_flag_for_name(struct custom_events* custom_events, char* name) {
@@ -80,6 +84,7 @@ char* custom_events_get_name_for_notification(struct custom_events* custom_event
 }
 
 void custom_events_destroy(struct custom_events* custom_events) {
+  workspace_destroy_custom_observer(custom_events->observer);
   for (int i = 0; i < custom_events->count; i++) {
     custom_event_destroy(custom_events->events[i]);
   }
