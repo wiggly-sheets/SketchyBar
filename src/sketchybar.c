@@ -104,16 +104,11 @@ static int client_send_message(int argc, char **argv) {
   free(message);
   if (!rsp) return EXIT_FAILURE;
 
-  if (strlen(rsp) > 2 && rsp[1] == '!') {
-    fprintf(stderr, "%s", rsp);
-    free(rsp);
-    return EXIT_FAILURE;
-  } else {
-    fprintf(stdout, "%s", rsp);
-  }
+  // A warning or query result can precede an error in a batch.
+  bool failed = strncmp(rsp, "[!]", 3) == 0 || strstr(rsp, "\n[!]") != NULL;
+  fprintf(failed ? stderr : stdout, "%s", rsp);
   free(rsp);
-
-  return EXIT_SUCCESS;
+  return failed ? EXIT_FAILURE : EXIT_SUCCESS;
 }
 
 static void acquire_lockfile(void) {
