@@ -392,9 +392,7 @@ static inline uint32_t get_set_bit_position(uint32_t mask) {
 static inline CGFloat clamp_corner_radius(CGFloat radius, CGSize size) {
   CGFloat clamped = min(radius, min(size.width, size.height) / 2.f);
   if (clamped < 0) clamped = 0;
-  // Truncate to uint32: corner_radius is uint32_t, so assigning the
-  // size/2 clamp truncates it (fractional .5 is dropped).
-  return (CGFloat)(uint32_t)clamped;
+  return clamped;
 }
 
 static inline void clip_rect(CGContextRef context, CGRect region, float clip, uint32_t corner_radius) {
