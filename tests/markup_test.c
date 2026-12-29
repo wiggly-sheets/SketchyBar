@@ -6,6 +6,8 @@
 #include "text_markup.h"
 #include "symbol.h"
 #include "ring.h"
+#include "graph.h"
+#include "custom_events.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -608,6 +610,50 @@ static void test_token_to_int64(void) {
   expect_token_int64("4294967296", true, 4294967296LL);
 }
 
+static void test_clamp_corner_radius_fractional(void) {
+  expect(clamp_corner_radius(1.5, (CGSize){10, 3}) == 1.5,
+         "fractional corner radius keeps its half when clamped to size");
+  expect(clamp_corner_radius(-1, (CGSize){10, 10}) == 0,
+         "negative corner radius clamps to zero");
+}
+
+static void test_custom_events_limit(void) {
+  struct custom_events events;
+  custom_events_init(&events);
+  expect(events.count == 19, "built-in event count");
+  for (int i = 0; events.count < 64; i++) {
+    char* name = malloc(32);
+    snprintf(name, 32, "test_event_%d", i);
+    expect(custom_events_append(&events, name, NULL),
+           "event append below limit");
+  }
+  expect(!custom_events_append(&events, string_copy("overflow_event"), NULL),
+         "event append rejected at 64");
+  expect(custom_events_append(&events, string_copy("test_event_0"), NULL),
+         "duplicate event append is harmless");
+  expect(events.count == 64, "event count stays at 64");
+  custom_events_destroy(&events);
+}
+
+static void test_graph_rtl_override(void) {
+  struct graph graph = { 0 };
+  graph_init(&graph);
+  graph.rtl = true;
+  char off_msg[] = "off";
+  char on_msg[] = "on";
+  char auto_msg[] = "auto";
+  struct token property = { PROPERTY_RTL, strlen(PROPERTY_RTL) };
+  expect(graph_parse_sub_domain(&graph, NULL, property, off_msg),
+         "graph rtl off parses");
+  expect(graph.rtl_override == GRAPH_RTL_OFF, "graph rtl off overrides auto");
+  expect(graph_parse_sub_domain(&graph, NULL, property, on_msg),
+         "graph rtl on parses");
+  expect(graph.rtl_override == GRAPH_RTL_ON, "graph rtl on overrides auto");
+  expect(graph_parse_sub_domain(&graph, NULL, property, auto_msg),
+         "graph rtl auto parses");
+  expect(graph.rtl_override == GRAPH_RTL_AUTO, "graph rtl auto restores placement");
+}
+
 static void test_image_corner_radius_parse(void) {
   struct image image = { 0 };
   image_init(&image);
@@ -902,6 +948,9 @@ int main(void) {
   test_text_copy_scalars();
   test_serialize_font_state();
   test_token_to_int64();
+  test_clamp_corner_radius_fractional();
+  test_custom_events_limit();
+  test_graph_rtl_override();
   test_image_corner_radius_parse();
   test_slider_background_mirror_twice();
   test_slider_background_animated_mirror();
