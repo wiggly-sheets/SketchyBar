@@ -175,15 +175,16 @@ static void event_mouse_exited(void* context) {
 }
 
 #define SCROLL_TIMEOUT 150000000
-static struct {
+static struct scroll_info {
   uint64_t timestamp;
   // Accumulated along the axis the bar runs on (see event_mouse_scrolled).
   int delta;
-} g_scroll_info;
+  CGPoint point;
+  uint32_t wid;
+  uint32_t modifier;
+} g_scroll_info[2];
 
-static void event_mouse_scrolled(void* context) {
-  CGPoint point = CGEventGetLocation(context);
-  uint32_t wid = get_wid_from_cg_event(context);
+static char event_scroll_position(uint32_t wid, CGPoint point) {
   struct bar* scroll_bar = bar_manager_get_bar_by_wid(&g_bar_manager, wid);
   struct bar_item* bar_item = bar_manager_get_item_by_wid(&g_bar_manager,
                                                           wid,
@@ -195,16 +196,68 @@ static void event_mouse_scrolled(void* context) {
                           ? bar_manager_find_bar_by_slot(&g_bar_manager,
                                                          scroll_popup->slot)
                           : NULL;
-  char position;
   if (scroll_bar) {
-    position = g_bar_manager.configs[scroll_bar->config].position;
+    return g_bar_manager.configs[scroll_bar->config].position;
   } else if (bar_item) {
-    position = g_bar_manager.configs[bar_item->config].position;
+    return g_bar_manager.configs[bar_item->config].position;
   } else if (popup_bar) {
-    position = g_bar_manager.configs[popup_bar->config].position;
-  } else {
-    position = bar_manager_active_config(&g_bar_manager)->position;
+    return g_bar_manager.configs[popup_bar->config].position;
   }
+  return bar_manager_active_config(&g_bar_manager)->position;
+}
+
+static void event_deliver_scroll(struct scroll_info* scroll, bool continuous) {
+  uint32_t wid = scroll->wid;
+  int scroll_delta = scroll->delta;
+  uint32_t modifier_keys = scroll->modifier;
+  scroll->delta = 0;
+
+  struct bar* scroll_bar = bar_manager_get_bar_by_wid(&g_bar_manager, wid);
+  struct bar_item* bar_item = bar_manager_get_item_by_wid(&g_bar_manager,
+                                                          wid,
+                                                          NULL           );
+  if (!bar_item || bar_item->type == BAR_COMPONENT_GROUP)
+    bar_item = bar_manager_get_item_by_point(&g_bar_manager, scroll->point, NULL);
+  struct popup* scroll_popup = bar_manager_get_popup_by_wid(&g_bar_manager, wid);
+
+  if (!bar_item) {
+    if (scroll_bar) {
+      // Handle global mouse scrolled event
+      if (scroll_bar->mouse_over
+          && !bar_manager_mouse_over_any_popup(&g_bar_manager)) {
+        bar_manager_handle_mouse_scrolled_global(&g_bar_manager,
+                                                 scroll_delta,
+                                                 scroll_bar->adid,
+                                                 modifier_keys,
+                                                 continuous      );
+      }
+      return;
+    }
+
+    if (scroll_popup) {
+      // Handle global mouse scrolled event
+      if (scroll_popup->mouse_over
+          && !bar_manager_mouse_over_any_bar(&g_bar_manager)) {
+        bar_manager_handle_mouse_scrolled_global(&g_bar_manager,
+                                                 scroll_delta,
+                                                 scroll_popup->slot >= 1 ? (scroll_popup->slot - 1) / BAR_CONFIG_MAX + 1 : 0,
+                                                 modifier_keys,
+                                                 continuous      );
+      }
+      return;
+    }
+  }
+
+  bar_item_on_scroll(bar_item, scroll_delta, modifier_keys, continuous);
+
+  if (bar_item && bar_item->needs_update)
+    bar_manager_refresh(&g_bar_manager, false);
+}
+
+static void event_mouse_scrolled(void* context) {
+  CGPoint point = CGEventGetLocation(context);
+  uint32_t wid = get_wid_from_cg_event(context);
+  char position = event_scroll_position(wid, point);
   bool vertical = position == BAR_SIDE_LEFT
                   || position == BAR_SIDE_RIGHT;
   // CGEventTypes.h: Axis1 is the vertical wheel, Axis2 the horizontal one.
@@ -217,59 +270,34 @@ static void event_mouse_scrolled(void* context) {
   int axis2 = (int)CGEventGetIntegerValueField(context,
                                               kCGScrollWheelEventDeltaAxis2);
   int scroll_delta = vertical ? axis1 : (axis2 ? axis2 : axis1);
-  uint32_t modifier_keys = CGEventGetFlags(context);
-
+  // Continuous means pixel-based scrolling, not necessarily trackpad hardware.
+  bool continuous = CGEventGetIntegerValueField(context,
+                      kCGScrollWheelEventIsContinuous) != 0;
   uint64_t event_time = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW_APPROX);
-  if (g_scroll_info.timestamp + SCROLL_TIMEOUT > event_time) {
-    g_scroll_info.delta += scroll_delta;
-    return;
-  } else {
-    if (g_scroll_info.timestamp + 2*SCROLL_TIMEOUT < event_time)
-      g_scroll_info.delta = 0;
-    g_scroll_info.timestamp
-      = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW_APPROX);
+  struct scroll_info* other = &g_scroll_info[!continuous];
+
+  // A mode that stops producing events must not strand an eligible batch.
+  if (other->timestamp + 2*SCROLL_TIMEOUT < event_time) {
+    other->delta = 0;
+  } else if (other->delta
+             && other->timestamp + SCROLL_TIMEOUT <= event_time) {
+    event_deliver_scroll(other, !continuous);
+    other->timestamp = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW_APPROX);
   }
 
-  if (!bar_item) {
-    if (scroll_bar) {
-      // Handle global mouse scrolled event
-      if (scroll_bar->mouse_over
-          && !bar_manager_mouse_over_any_popup(&g_bar_manager)) {
-        bar_manager_handle_mouse_scrolled_global(&g_bar_manager,
-                                                 scroll_delta
-                                                 + g_scroll_info.delta,
-                                                 scroll_bar->adid,
-                                                 modifier_keys           );
-      }
+  struct scroll_info* current = &g_scroll_info[continuous];
+  if (current->timestamp + 2*SCROLL_TIMEOUT < event_time)
+    current->delta = 0;
 
-      g_scroll_info.delta = 0;
-      return;
-    }
+  // Another mode may flush this batch after the pointer has moved.
+  current->point = point;
+  current->wid = wid;
+  current->modifier = CGEventGetFlags(context);
+  current->delta += scroll_delta;
+  if (current->timestamp + SCROLL_TIMEOUT > event_time) return;
 
-    if (scroll_popup) {
-      // Handle global mouse scrolled event
-      if (scroll_popup->mouse_over
-          && !bar_manager_mouse_over_any_bar(&g_bar_manager)) {
-        bar_manager_handle_mouse_scrolled_global(&g_bar_manager,
-                                                 scroll_delta
-                                                 + g_scroll_info.delta,
-                                                 scroll_popup->slot >= 1 ? (scroll_popup->slot - 1) / BAR_CONFIG_MAX + 1 : 0,
-                                                 modifier_keys           );
-      }
-
-      g_scroll_info.delta = 0;
-      return;
-    }
-  }
-
-  bar_item_on_scroll(bar_item,
-                     scroll_delta + g_scroll_info.delta,
-                     modifier_keys                        );
-
-  if (bar_item && bar_item->needs_update)
-    bar_manager_refresh(&g_bar_manager, false);
-
-  g_scroll_info.delta = 0;
+  current->timestamp = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW_APPROX);
+  event_deliver_scroll(current, continuous);
 }
 
 
