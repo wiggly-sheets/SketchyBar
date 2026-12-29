@@ -183,14 +183,15 @@ static void group_calculate_bounds_impl(struct group* group, struct bar* bar, ui
                               + shadow_offsets.y}};
 
     // Background bounds are local to the group window, by symmetry with the
-    // horizontal branch below: centre the configured cross size in the
-    // window width, start along-axis at the shadow term
-    // (background_calculate_bounds takes a left edge x and a centre y; see
-    // src/background.c). Cross size reads configured_height only: bracket
-    // items never get regular bounds, and bounds fields are derived output
-    // overwritten below, so reading them fed group_length back as width.
-    // Zero when never set via the setter (bracket collapses, 0ca2f7e parity).
-    CGFloat bg_width = (CGFloat)background_configured_height(&group->members[0]->background);
+    // horizontal branch below: centre the cross size in the window width,
+    // start along-axis at the shadow term (background_calculate_bounds takes
+    // a left edge x and a centre y; see src/background.c). An explicit
+    // background.height overrides the cross size; otherwise match the member
+    // group's cross span like a regular bracket background.
+    struct background* background = &group->members[0]->background;
+    CGFloat bg_width = background->overrides_height
+                       ? (CGFloat)background_configured_height(background)
+                       : group->bounds.size.width;
     CGFloat bg_x = max((group->bounds.size.width - bg_width) / 2, 0);
     background_calculate_bounds(&group->members[0]->background,
                                 bg_x,
@@ -208,13 +209,17 @@ static void group_calculate_bounds_impl(struct group* group, struct bar* bar, ui
                             + shadow_offsets.y,
                            group->first_window->frame.size.height}};
 
-  // Configured height, never bounds: a previous vertical layout leaves
-  // group length in bounds.height, which must not poison this branch.
-  background_calculate_bounds(&group->members[0]->background,
+  // Explicit background.height overrides the height; otherwise match the
+  // member group's height like a regular bracket background.
+  struct background* background = &group->members[0]->background;
+  uint32_t height = background->overrides_height
+                    ? background_configured_height(background)
+                    : group->bounds.size.height;
+  background_calculate_bounds(background,
                               max(shadow_offsets.x, 0),
                               cross_centre + group->members[0]->y_offset,
                               group_length,
-                              background_configured_height(&group->members[0]->background));
+                              height);
 }
 
 void group_calculate_bounds(struct group* group, struct bar* bar, uint32_t cross_centre, bool vertical) {

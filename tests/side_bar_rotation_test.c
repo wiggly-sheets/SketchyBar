@@ -732,8 +732,8 @@ static void leg_group_h0(struct fixture* fx) {
   bar_manager_active_config(&g_bar_manager)->position = BAR_SIDE_LEFT;
   bar_manager_active_config(&g_bar_manager)->label_rotation = 0;
   struct bar* bar = &fx->bar;
-  /* H=0: configured height zero wins over derived bounds height on every
-     call (old code read bounds.size.height back as width). */
+  /* H=0: no override, so the bracket background spans the group's cross
+     size on every call (never fed back from group_length). */
   struct bar_item* vgrp0 = add_geo_item("G", 0, 0);
   vgrp0->type = BAR_COMPONENT_GROUP;
   background_set_height(&vgrp0->background, 0);
@@ -746,11 +746,14 @@ static void leg_group_h0(struct fixture* fx) {
   group_add_member(vgrp0->group, geo_vgm4);
 
   bar_calculate_bounds(bar);
-  expect(near(vgrp0->background.bounds.size.width, 0),
-         "vertical bracket bg width zero when configured height zero (call 1)");
+  expect(vgrp0->background.bounds.size.width > 0
+         && near(vgrp0->background.bounds.size.width,
+                 vgrp0->group->bounds.size.width),
+         "vertical bracket bg width matches group cross span with zero height (call 1)");
+  CGFloat first_width = vgrp0->background.bounds.size.width;
   bar_calculate_bounds(bar);
-  expect(near(vgrp0->background.bounds.size.width, 0),
-         "vertical bracket bg width zero when configured height zero (call 2)");
+  expect(near(vgrp0->background.bounds.size.width, first_width),
+         "vertical bracket bg width stable with zero height (call 2)");
 }
 
 static void leg_default_side_bar(struct fixture* fx) {
